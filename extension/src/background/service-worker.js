@@ -6,6 +6,7 @@ import {
   chooseExtension, hostnameOf, normalizeHttpUrl, variantLabel as makeVariantLabel,
 } from '../shared/media.js';
 import { buildDownloadPath, sanitizeFilename } from '../shared/naming.js';
+import { evaluateStreamBudget } from '../shared/budget.js';
 import {
   ACTIVE_BADGE_COLOR, DEFAULT_ACTION_TITLE, IDLE_BADGE_COLOR, summarizeToolbar,
 } from '../shared/toolbar.js';
@@ -316,6 +317,22 @@ async function startStreamJob(job) {
   keepEngineAlive();
   updateJob(job.id, { status: 'preparing', progress: 0.01, error: null }); emitJobsSoon();
   try {
+    const settings = await getSettings();
+    if (Number(settings.maxStreamMegabytes) > 0) {
+      // Refuse an oversized HLS/DASH job before fetching any media segments.
+      const inspection = await engineInspect(job.source.url, job.kind);
+      const current = getJob(job.id);
+      if (!current || TERMINAL_STATUSES.includes(current.status)) return;
+      const verdict = evaluateStreamBudget({
+        variants: inspection.variants || [], duration: inspection.duration,
+        variantId: job.source.variantId || null, preference: job.preference || 'best',
+        maxMegabytes: settings.maxStreamMegabytes,
+      });
+      if (!verdict.allowed) {
+        await failJob(job.id, { code: verdict.code, message: verdict.message });
+        return;
+      }
+    }
     await engineStart({
       id: job.id, kind: job.kind, url: job.source.url, variantId: job.source.variantId || null,
       preference: job.preference || 'best', title: job.title,

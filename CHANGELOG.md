@@ -6,6 +6,15 @@
 
 _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
+## [1.1.0] - 2026-12-18
+
+### Added
+
+- **HLS/DASH 单任务内存保护预算**：设置中可选 256 MB / 512 MB / 1 GB（默认）/ 2 GB / 不限制。任务开始下载分片前按清单时长与目标变体码率估算；超限立即 `SIZE_BUDGET_EXCEEDED` 并给出预计大小、上限和降低画质建议，不消耗流量也不进入内存合并。
+- 预算模型为纯函数并覆盖默认最佳、最小画质、显式变体、缺失估计、非法值等边界。直链由 Chrome 原生流式下载，不受此设置限制。
+
+[1.1.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.1.0
+
 ## [1.0.4] - 2026-12-18
 
 ### Fixed
@@ -72,5 +81,5 @@ _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
 - HLS/DASH 成片整体驻留内存，长视频/4K 未保证；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
-[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.0.4...HEAD
+[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.0...HEAD
 [1.0.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.0
