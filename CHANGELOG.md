@@ -6,6 +6,19 @@
 
 _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
+## [1.1.2] - 2026-12-18
+
+### Fixed
+
+- X 时间线每条 blob 视频优先使用所属推文自己的缩略图（tweetPhoto / video_thumb 图片），不再全部回退到页面级 X logo 占位图。
+- 聚焦单帖（/user/status/id）若播放器 DOM 被 portal 到 article 之外，只在单帖 URL 上回退到该会话唯一的正文/作者上下文，不再回退到页面级 og:title；时间线多视频仍严格按各自最近 article，避免错误借用第一条推文。
+
+### Tests
+
+- 合成 x.com 源首屏三推文加入各不相同的缩略图并断言每条上下文拿到自己的 poster（绝非共享 X logo）；新增 focused permalink 变体（视频在 article 外）断言仍得到 @solo_dev + 正文。
+
+[1.1.2]: https://github.com/stofancy/video-download-helper/releases/tag/v1.1.2
+
 ## [1.1.1] - 2026-12-18
 
 ### Added
@@ -89,5 +102,5 @@ _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
 - HLS/DASH 成片整体驻留内存，长视频/4K 未保证；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
-[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.2...HEAD
 [1.0.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.0
