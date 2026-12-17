@@ -9,7 +9,7 @@
 
 | 套件 | 命令 | 结果 |
 | --- | --- | --- |
-| 单元测试 | `npm test` | **26 / 26 通过** |
+| 单元测试 | `npm test` | **28 / 28 通过** |
 | 真实 Chromium 扩展端到端 | `node tests/e2e/run.mjs` | **13 / 13 通过**，约 19 秒 |
 | Chrome 真实保存位置检查 | `node tests/e2e/filename-check.mjs` | **通过** |
 | Service Worker 重启恢复（故障注入） | `node tests/e2e/recovery.mjs` | **通过**：成品 Blob 就绪且尚未交给 Chrome 时强制停止 worker；新 worker 接管同一 Blob 并完成保存，恰好 1 个可播放文件；同时断言活动期间工具栏图标真实显示百分比角标与动态 tooltip |
@@ -20,7 +20,7 @@
 
 端到端全程：**无未捕获的扩展页面异常，无 service worker 未处理错误**。
 
-## 2. 单元测试（26）
+## 2. 单元测试（28）
 
 `node --test tests/unit/*.test.mjs`
 
@@ -35,7 +35,7 @@
 - 时长、字节、码率、预计大小、本地时间格式化；
 - Content-Disposition（含 `filename*` UTF-8）解析；
 - MPD 解析（使用 `@xmldom/xmldom` 的 DOM 实现）：生成夹具、ISO 时长、帧率、字节范围；`$Number%04d$` / `$RepresentationID$` / `$Bandwidth$` / `$Time$` / `$$` 展开；SegmentTemplate duration、startNumber、presentationTimeOffset；SegmentTimeline repeat / r=-1；SegmentList + 嵌套 BaseURL + range；SegmentBase/单文件；多 Period 结构；dynamic 类型；非 MPD 报错。
-- 工具栏状态模型：空闲不带角标；单任务取整并封顶 99%（Chrome 保存前不虚报 100%）；多任务平均进度；终态不参与活动计数；异常进度夹紧到 0–100%。
+- 工具栏状态模型：空闲不带角标；单任务取整并封顶 99%（Chrome 保存前不虚报 100%）；多任务平均进度；终态不参与活动计数；异常进度夹紧到 0–100%；完成 ✓/失败 ! 有独立状态且活动任务优先；无 notice 的终态历史不产生常驻提示。
 - 流媒体内存预算：不限制/缺失放行；超过上限返回 `SIZE_BUDGET_EXCEEDED` 与预计/上限；最小画质或显式低画质可通过；未知变体交还引擎报 VARIANT_GONE；缺失估计不虚报精度；声明的 BANDWIDTH × duration 回归。
 
 ## 3. 端到端测试（13）：真实 Chrome 中的用户路径
@@ -154,6 +154,12 @@ manifestErrors: 0               runtimeErrors: 0
 针对 P0 #4：HLS/DASH 输出整体在内存中组装，用户可能在不知情时启动数 GB 的 4K 任务。v1.1.0 增加设置项 `maxStreamMegabytes`（256/512/1024/2048/0，默认 1024 MB）。`startStreamJob` 在 `engineStart` 前做轻量 `engineInspect`，按用户实际选中的变体（显式 ID 或偏好）计算预计字节数；超限直接 `failJob(SIZE_BUDGET_EXCEEDED)`，不下载任何媒体分片。错误文案同时显示预计大小、上限与可行动建议。直链不受限。
 
 验证边界：纯预算模型 6 个单测；真实 E2E 覆盖启用默认预算下的 HLS/DASH 正常路径与设置保存/恢复；未做真实超大流拒绝的网络 E2E，也未证明 256–2048 MB 内一定不会内存不足。该保护是边界护栏，不是流式内存架构。
+
+### 3.9 工具栏终态反馈（v1.1.1）
+
+进度只在运行时有意义；用户关闭 popup 后仍需要知道任务最终成功或失败。新增内存态 notice：Chrome 下载完成时工具栏绿色 `✓` +「已保存到下载目录 — 标题」，5 秒或切换到其他页面即清除；失败时红色 `!` +「下载失败 — 标题」，持续到用户打开 popup 查询 `jobs.list`（或启动新任务/取消）。活动任务始终优先，不会因为一个旧失败遮住新的进度。
+
+E2E 在 `open-file.mjs` 真实完成下载后直接读取 `chrome.action.getBadgeText/getTitle`，断言 `✓` 与已保存文案。失败/优先/无 notice 规则由纯模型单测覆盖；真实失败提示的端到端注入未单独做，属于后续加固。
 
 ## 4. 产物验证口径
 
