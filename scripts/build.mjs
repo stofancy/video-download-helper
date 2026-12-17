@@ -92,7 +92,6 @@ function addSourceFolder(folder, prefix) {
 const topFiles = ['README.md', 'PRODUCT.md', 'ARCHITECTURE.md', 'TEST_REPORT.md', 'PRIVACY.md', 'ROADMAP.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json', '.gitignore', '.gitattributes', '.editorconfig'];
 for (const file of topFiles) if (fs.existsSync(path.join(ROOT, file))) sourceEntries.push({ full: path.join(ROOT, file), name: `${SOURCE_ROOT}/${file}` });
 for (const folder of ['extension', 'docs', 'scripts', '.github']) addSourceFolder(folder, `${SOURCE_ROOT}/${folder}`);
-addSourceFolder('tests/unit', `${SOURCE_ROOT}/tests/unit`);
 addSourceFolder('tests/e2e', `${SOURCE_ROOT}/tests/e2e`);
 addSourceFolder('tests/fixtures/site', `${SOURCE_ROOT}/tests/fixtures/site`);
 addSourceFolder('tests/fixtures/media', `${SOURCE_ROOT}/tests/fixtures/media`);

@@ -4,6 +4,7 @@ import {
 import { MEDIA_KIND } from '../shared/constants.js';
 import { normalizeHttpUrl, pickDefaultVariant, sortVariants } from '../shared/media.js';
 import { parseMpd } from '../shared/mpd.js';
+import { chooseBudgetVariant, evaluateStreamBudget } from '../shared/budget.js';
 
 const FETCH_TIMEOUT_MS = 30_000;
 const INSPECT_TIMEOUT_MS = 25_000;
@@ -25,6 +26,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === 'engine.ping') { sendResponse({ ok: true }); return false; }
   if (message.type === 'engine.inspect') {
     inspectStream(message.url, message.kind).then(sendResponse, (error) => sendResponse({ ok: false, error: publicError(error) }));
+    return true;
+  }
+  if (message.type === 'engine.budget') {
+    checkStreamBudget(message).then(sendResponse, (error) => sendResponse({ ok: false, error: publicError(error) }));
     return true;
   }
   if (message.type === 'engine.start') {
@@ -188,6 +193,56 @@ async function readHlsTracks(input) {
     } else if (track.isAudioTrack()) audios.push(track);
   }
   return { videos, audios };
+}
+
+// Manifest-only planning for the preflight budget. Unlike full track inspection
+// this never fetches media init/segment bytes, so an oversized job is rejected
+// before any video payload is requested.
+function parseHlsAttributes(line) {
+  const attrs = {}; const source = line.slice(line.indexOf(':') + 1);
+  for (const match of source.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]*)/g)) attrs[match[1]] = match[2].replace(/^"|"$/g, '');
+  return attrs;
+}
+
+async function planHlsBudget(url, { preference = 'best', targetHeight = null } = {}) {
+  const text = await withFetchTimeout(url, { credentials: 'include', cache: 'no-store' }, undefined, FETCH_TIMEOUT_MS, async (response) => {
+    if (!response.ok) throw new EngineError('MANIFEST_HTTP', `读取 HLS 清单失败（HTTP ${response.status}）`);
+    return response.text();
+  });
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  const variants = []; let selectedUri = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!lines[i].startsWith('#EXT-X-STREAM-INF:')) continue;
+    const attrs = parseHlsAttributes(lines[i]);
+    let next = ''; for (let j = i + 1; j < lines.length; j += 1) { if (lines[j] && !lines[j].startsWith('#')) { next = lines[j]; break; } }
+    if (!next) continue;
+    const match = /^(\d+)x(\d+)$/i.exec(attrs.RESOLUTION || '');
+    const height = match ? Number(match[2]) : 0; const bandwidth = Number(attrs['AVERAGE-BANDWIDTH'] || attrs.BANDWIDTH) || 0;
+    variants.push({ id: `plan:${variants.length}`, height, width: match ? Number(match[1]) : 0, bandwidth, bitrate: bandwidth, uri: next });
+  }
+  let chosen = null;
+  if (variants.length) {
+    const thumb = chooseBudgetVariant(variants, { preference, targetHeight });
+    if (thumb) chosen = thumb; else return { variants: [], duration: null };
+    selectedUri = new URL(chosen.uri, url).href;
+    const media = await withFetchTimeout(selectedUri, { credentials: 'include', cache: 'no-store' }, undefined, FETCH_TIMEOUT_MS, async (response) => {
+      if (!response.ok) throw new EngineError('MANIFEST_HTTP', `读取 HLS 媒体清单失败（HTTP ${response.status}）`);
+      return response.text();
+    });
+    let duration = 0; for (const line of media.split(/\r?\n/)) { const m = /^#EXTINF:([0-9.]+)/.exec(line.trim()); if (m) duration += Number(m[1]); }
+    return { variants: [{ ...chosen, id: 'plan:0', duration: duration > 0 ? duration : null }], duration: duration > 0 ? duration : null };
+  }
+  let duration = 0; for (const line of lines) { const m = /^#EXTINF:([0-9.]+)/.exec(line); if (m) duration += Number(m[1]); }
+  return { variants: [], duration: duration > 0 ? duration : null };
+}
+
+async function checkStreamBudget(message) {
+  const maxMegabytes = Number(message.maxMegabytes) || 0;
+  if (maxMegabytes <= 0) return { ok: true, allowed: true, expectedBytes: null, limitBytes: null, message: '' };
+  let planned;
+  if (message.kind === MEDIA_KIND.HLS) planned = await planHlsBudget(message.url, { preference: message.preference, targetHeight: message.targetHeight });
+  else { const { period } = await loadMpd(message.url, undefined); planned = { variants: period.video.map((rep) => dashVariant(period, rep)), duration: period.duration }; }
+  return { ok: true, ...evaluateStreamBudget({ variants: planned.variants, duration: planned.duration, targetHeight: message.targetHeight, preference: message.preference || 'best', maxMegabytes }) };
 }
 
 async function inspectHls(url) {

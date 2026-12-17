@@ -11,7 +11,7 @@
 ```bash
 npm ci
 ./node_modules/.bin/playwright-core install chromium
-npm test
+npm test            # 与 npm run test:e2e 相同：只运行真实 Chrome 端到端
 npm run test:e2e
 npm run build
 ```
@@ -28,8 +28,10 @@ npm run build
 
 ## 改动要求
 
-- **先写失败证据再修**：至少说明如何复现；可靠性修复优先补最小自动化回归。
-- **在最终边界验真**：媒体产物需要真实落盘后由 `ffprobe` 验证编码、尺寸、时长；不要只断言内存对象。
+- **只用端到端验收，不写单元测试**：本仓库不设 `tests/unit`、不写 mock/纯函数断言型测试，也不为内部模块设置单独测试门禁。`npm test` 只是 `npm run test:e2e` 的别名；CI 只运行真实 Chrome 扩展 E2E 与构建。
+- **验收条件从用户结果倒推**：每个行为变更先写清“在哪个真实页面/操作 → 期待用户看到什么 → 独立证据是什么 → 失败时不得发生什么”。自动化必须从用户路径进入（真实浏览器加载已构建扩展、点击悬浮按钮/popup/设置、真实下载或等待真实失败），不要从内部函数或假对象获取信心。
+- **先写失败 E2E 再修**：先让真实端到端场景在旧实现上失败，再修实现；禁止用单元测试替代未覆盖的用户路径。
+- **在最终边界验真**：成功必须有真实落盘产物，媒体由 `ffprobe` 验证编码、尺寸、时长；失败必须断言实际未写入文件、未请求不该请求的数据，并核对工具栏/弹窗用户可见提示。只断言内存对象、日志或调用次数不算交付。
 - **不越界**：不加入绕过 DRM、付费墙、访问控制、专有签名或反爬的功能；不要把站点适配器重新变成核心。
 - **隐私默认值**：不引入遥测/远程后端/远程代码；增加权限或外发网络请求必须在 PR 中单列并更新 [PRIVACY.md](PRIVACY.md)。
 - **用户数据只走安全 DOM API**：文本用 `textContent`/`createElement`，不要拼接不可信 `innerHTML`。
@@ -40,7 +42,7 @@ npm run build
 
 1. 更新 [CHANGELOG.md](CHANGELOG.md) 与版本号。
 2. 在 `main` 通过 CI 后创建签名/ annotated tag：`git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin vX.Y.Z`。
-3. 推送 tag 触发 `.github/workflows/release.yml`：重跑全部测试与构建，校验 tag 与扩展版本一致，发布 `dist/` 两个 zip 与 `SHA256SUMS.txt` 到 GitHub Releases。
+3. 推送 tag 触发 `.github/workflows/release.yml`：在真实 Chrome 重跑全部 E2E 与构建（不运行单元测试），校验 tag 与扩展版本一致，发布 `dist/` 两个 zip 与 `SHA256SUMS.txt` 到 GitHub Releases。
 4. `dist/` 是构建产物，不入库；用户一律从 Releases 下载。
 
 ## 报告安全问题

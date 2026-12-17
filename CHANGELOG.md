@@ -6,6 +6,19 @@
 
 _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
+## [1.1.3] - 2026-12-18
+
+### Changed — 纯端到端交付
+
+- **移除全部单元测试与单元门禁**：删除 `tests/unit/`、移除单测专用 `@xmldom/xmldom`，`npm test` 改为 `npm run test:e2e` 别名；CI 与 Release 只运行真实 Chrome E2E 与构建，源码包不再包含单测。
+- CONTRIBUTING 与 PR 模板改为先写用户结果验收条件：真实页面/操作 → 可见成功产物或明确失败 → 独立证据 → 不得发生的副作用；不接受只断言内部函数或 mock。
+
+### Fixed
+
+- **预算预检真正做到零媒体分片**：初版调用 MediaBunny `engineInspect` 会为探测轨道请求 1 个 `.ts`，与“下载分片前拒绝”的承诺不符（旧单测无法发现）。改为只读 HLS 清单（BANDWIDTH/EXTINF）与 DASH MPD 的 manifest-only 计划；新真实 Chrome E2E 验证默认 1 GB 拒绝 4 Gbps 示例时 `.ts` 请求为 0、文件为 0，同时工具栏红色失败提示可见/可清除；通过真实设置表单解除限制后重试可下载并产出 ffprobe 验证的 MP4。
+
+[1.1.3]: https://github.com/stofancy/video-download-helper/releases/tag/v1.1.3
+
 ## [1.1.2] - 2026-12-18
 
 ### Fixed
@@ -85,9 +98,9 @@ _暂无。后续改动先记录在此，发布时移动到对应版本。_
 - offscreen 顺序队列、任务持久化、进度、取消、重试、打开文件/定位、历史清理。
 - 设置中心、深浅主题、安全文件名、目录模板、画质偏好。
 - 明确拒绝并解释 DRM、直播、多 Period DASH、无清单 blob-only 等边界。
-- GitHub Actions：Node 22/24 的真实 Chrome 端到端测试、单元测试、构建与 tag 驱动 Releases。
+- GitHub Actions：Node 22/24 的真实 Chrome 端到端测试、构建与 tag 驱动 Releases。
 - 可复用的已安装 Chrome 冒烟脚本、贡献/安全/行为准则、Issue/PR 模板与路线图。
-- 16 个单元测试、13 个真实 Chromium 端到端场景、真实保存路径验证、Service Worker 重启恢复故障注入与 Windows Chrome for Testing 已安装冒烟。
+- 13 个真实 Chromium 端到端场景、真实保存路径验证、Service Worker 重启恢复故障注入与 Windows Chrome for Testing 已安装冒烟。（v1.1.3 起仓库只保留端到端验收。）
 
 ### Fixed
 
@@ -102,5 +115,5 @@ _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
 - HLS/DASH 成片整体驻留内存，长视频/4K 未保证；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
-[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.3...HEAD
 [1.0.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.0

@@ -50,8 +50,6 @@ jobs:
           ffprobe -version | head -1
       - name: Install matching Chrome for Testing
         run: ./node_modules/.bin/playwright-core install chromium
-      - name: Unit tests
-        run: npm test
       - name: Real Chrome extension E2E + destination check
         run: npm run test:e2e
       - name: Build release artifacts

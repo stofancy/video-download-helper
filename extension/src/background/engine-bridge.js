@@ -56,6 +56,12 @@ export async function engineInspect(url, kind) {
   return response;
 }
 
+export async function engineBudgetCheck(plan) {
+  const response = await engineRequest('engine.budget', plan, { timeoutMs: 38_000, retries: 4 });
+  if (!response?.ok) throw Object.assign(new Error(response?.error?.message || '无法估算视频体积'), { code: response?.error?.code || 'BUDGET_PLAN_FAILED' });
+  return response;
+}
+
 export async function engineStart(job) {
   const response = await engineRequest('engine.start', { job }, { timeoutMs: 10_000, retries: 4 });
   if (!response?.ok) throw Object.assign(new Error(response?.error || '无法启动本地合并'), { code: response?.code || 'ENGINE_START_FAILED' });

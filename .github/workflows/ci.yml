@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   test-build:
-    name: Node ${{ matrix.node }} · unit + E2E + build
+    name: Node ${{ matrix.node }} · E2E + build
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -41,8 +41,6 @@ jobs:
           ffprobe -version | head -1
       - name: Install matching Chrome for Testing
         run: ./node_modules/.bin/playwright-core install chromium
-      - name: Unit tests
-        run: npm test
       - name: Real Chrome extension E2E + destination check
         run: npm run test:e2e
       - name: Validate and build release artifacts

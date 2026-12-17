@@ -1,0 +1,6 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>超大码率清单 · 内存预算验证</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/site.css">
+</head><body><main><p class="eyebrow">HLS / 内存保护验收</p><h1>声明 4 Gbps 的超大码率清单</h1>
+<p>这份清单只有 3 秒，却声明 4 Gbps、3840×2160，预计输出约 1.4 GB。默认 1 GB 预算应在下载任何媒体分片之前拒绝，而不是冒险撑爆内存。</p>
+<meta property="og:title" content="超大码率示例 · 预算验收"><div class="badge">HLS · 预计约 1.4 GB</div><pre id="preview">正在加载超大码率清单…</pre></main>
+<script>fetch('/media/oversize/master.m3u8',{cache:'no-store'}).then(r=>r.text()).then(text=>{document.getElementById('preview').textContent=text;document.documentElement.dataset.fixtureReady='oversize';}).catch(e=>{document.getElementById('preview').textContent=String(e);});</script></body></html>
