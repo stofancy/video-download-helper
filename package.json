@@ -2,7 +2,7 @@
   "name": "video-download-helper",
   "private": true,
   "type": "module",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "scripts": {
     "test": "node --test tests/unit/*.test.mjs",
     "test:e2e": "node tests/e2e/run.mjs && node tests/e2e/filename-check.mjs && node tests/e2e/recovery.mjs && node tests/e2e/x-attribution.mjs && node tests/e2e/open-file.mjs",

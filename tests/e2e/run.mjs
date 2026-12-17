@@ -266,10 +266,11 @@ test('设置：预览、保存、关闭悬浮按钮、默认最小画质，并�
   await switches.first().click(); // showOverlay -> false
   assert.equal(await options.locator('#showOverlay').isChecked(), false);
   await options.locator('input[name="preferredQuality"][value="smallest"]').check({ force: true });
+  await options.locator('#maxStreamMegabytes').selectOption('512');
   await options.locator('#save-btn').click();
   await waitFor(async () => (await options.locator('#save-status').textContent()).includes('已保存'), { label: '设置保存成功' });
   const saved = await getSettings(sw);
-  assert.deepEqual(saved, { downloadFolder: 'Clips/2026', filenameTemplate: '{title} · {quality}', askWhereToSave: false, showOverlay: false, preferredQuality: 'smallest' });
+  assert.deepEqual(saved, { downloadFolder: 'Clips/2026', filenameTemplate: '{title} · {quality}', askWhereToSave: false, showOverlay: false, preferredQuality: 'smallest', maxStreamMegabytes: 512 });
   await waitFor(async () => await options.locator('#options-toast').isHidden(), { timeout: 5000, label: '设置提示自动消失' });
   await options.emulateMedia({ colorScheme: 'dark' }); await options.waitForTimeout(150);
   await options.screenshot({ path: path.join(SHOTS, 'options-dark.png'), fullPage: true, animations: 'disabled', timeout: 12_000 });
@@ -324,7 +325,7 @@ test('恢复默认设置，并验证深色弹窗与清理历史不会删除文�
   assert.equal(await options.locator('#filename-preview').textContent(), 'Video Download Helper/山野与落日 · 第一集.mp4');
   await options.locator('#save-btn').click();
   await waitFor(async () => (await options.locator('#save-status').textContent()).includes('已保存'), { label: '恢复默认并保存' });
-  assert.deepEqual(await getSettings(sw), { downloadFolder: 'Video Download Helper', filenameTemplate: '{title}', askWhereToSave: false, showOverlay: true, preferredQuality: 'best' });
+  assert.deepEqual(await getSettings(sw), { downloadFolder: 'Video Download Helper', filenameTemplate: '{title}', askWhereToSave: false, showOverlay: true, preferredQuality: 'best', maxStreamMegabytes: 1024 });
   await closePage(options);
   const page = await targetPage('direct.html', 'direct-dark'); const tabId = await findTabId(sw, '/direct.html'); await waitForBadge(sw, tabId, '1');
   const popup = await popupFor(tabId, { colorScheme: 'dark' });

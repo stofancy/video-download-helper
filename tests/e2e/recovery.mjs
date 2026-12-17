@@ -41,7 +41,7 @@ try {
   // Ambient toolbar progress must be visible while the popup is not the active tab.
   const activeBadge = await waitFor(async () => {
     const value = await sw.evaluate(async () => ({ text: await chrome.action.getBadgeText({}), title: await chrome.action.getTitle({}), color: await chrome.action.getBadgeBackgroundColor({}) }));
-    return /^\d+%$/.test(value.text) ? value : null;
+    return /^\d+%$/.test(value.text) && /正在写入文件|正在本机合并/.test(value.title) ? value : null;
   }, { timeout: 5000, label: '工具栏图标显示下载进度角标' });
   assert.ok(Number.parseInt(activeBadge.text, 10) >= 1 && Number.parseInt(activeBadge.text, 10) <= 99);
   assert.match(activeBadge.title, /正在写入文件|正在本机合并/);

@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 const form = $('settings-form');
 const fields = {
   downloadFolder: $('downloadFolder'), filenameTemplate: $('filenameTemplate'),
-  showOverlay: $('showOverlay'), askWhereToSave: $('askWhereToSave'),
+  showOverlay: $('showOverlay'), askWhereToSave: $('askWhereToSave'), maxStreamMegabytes: $('maxStreamMegabytes'),
 };
 const preview = $('filename-preview'), saveButton = $('save-btn'), resetButton = $('reset-btn'), saveStatus = $('save-status');
 const clearHistoryButton = $('clear-history'), dataStatus = $('data-status');
@@ -39,6 +39,7 @@ function readForm() {
     downloadFolder: fields.downloadFolder.value, filenameTemplate: fields.filenameTemplate.value,
     showOverlay: fields.showOverlay.checked, askWhereToSave: fields.askWhereToSave.checked,
     preferredQuality: selected ? selected.value : defaults.preferredQuality,
+    maxStreamMegabytes: Number(fields.maxStreamMegabytes.value),
   });
 }
 
@@ -46,6 +47,7 @@ function fillForm(raw) {
   const settings = normalizeSettings(raw);
   fields.downloadFolder.value = settings.downloadFolder; fields.filenameTemplate.value = settings.filenameTemplate;
   fields.showOverlay.checked = settings.showOverlay; fields.askWhereToSave.checked = settings.askWhereToSave;
+  fields.maxStreamMegabytes.value = String(settings.maxStreamMegabytes);
   const radio = form.querySelector(`input[name="preferredQuality"][value="${settings.preferredQuality}"]`);
   if (radio) radio.checked = true;
   updatePreview();

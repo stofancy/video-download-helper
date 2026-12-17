@@ -12,6 +12,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   askWhereToSave: false,
   showOverlay: true,
   preferredQuality: 'best',
+  maxStreamMegabytes: 1024,
 });
 
 export const SETTINGS_LIMITS = Object.freeze({

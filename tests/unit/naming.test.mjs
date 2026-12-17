@@ -50,12 +50,16 @@ test('content-disposition and extension helpers handle real headers', () => {
 
 test('normalizeSettings keeps a small normalized shape', () => {
   const defaults = normalizeSettings({});
-  assert.deepEqual(defaults, { downloadFolder: 'Video Download Helper', filenameTemplate: '{title}', askWhereToSave: false, showOverlay: true, preferredQuality: 'best' });
+  assert.deepEqual(defaults, { downloadFolder: 'Video Download Helper', filenameTemplate: '{title}', askWhereToSave: false, showOverlay: true, preferredQuality: 'best', maxStreamMegabytes: 1024 });
   assert.deepEqual(normalizeSettings({ downloadFolder: '../Clips/', filenameTemplate: '  {domain} - {title}  ', askWhereToSave: true, showOverlay: false, preferredQuality: 'smallest', extra: 'drop' }), {
-    downloadFolder: 'Clips', filenameTemplate: '{domain} - {title}', askWhereToSave: true, showOverlay: false, preferredQuality: 'smallest',
+    downloadFolder: 'Clips', filenameTemplate: '{domain} - {title}', askWhereToSave: true, showOverlay: false, preferredQuality: 'smallest', maxStreamMegabytes: 1024,
   });
   assert.equal(normalizeSettings({ filenameTemplate: '' }).filenameTemplate, '{title}');
   assert.equal(normalizeSettings({ filenameTemplate: 'x'.repeat(300) }).filenameTemplate.length, 100);
   assert.equal(normalizeSettings({ preferredQuality: 'ultra', showOverlay: 'yes' }).preferredQuality, 'best');
   assert.equal(normalizeSettings({ preferredQuality: 'ultra', showOverlay: 'yes' }).showOverlay, true);
+  assert.equal(normalizeSettings({ maxStreamMegabytes: 512 }).maxStreamMegabytes, 512);
+  assert.equal(normalizeSettings({ maxStreamMegabytes: 0 }).maxStreamMegabytes, 0);
+  assert.equal(normalizeSettings({ maxStreamMegabytes: 12345 }).maxStreamMegabytes, 1024);
+  assert.equal(normalizeSettings({ maxStreamMegabytes: 'not-a-number' }).maxStreamMegabytes, 1024);
 });
