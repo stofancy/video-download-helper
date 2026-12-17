@@ -1,0 +1,48 @@
+name: 功能建议
+description: 提出一个新的可验证能力或改进
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先说明想完成的用户结果与约束，而不只是某个实现方案。我们优先做本机、通用、尊重访问控制的改进。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 用户问题 / 使用场景
+      description: 现在遇到什么阻碍？哪些用户结果无法达成？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的能力与验收方式
+      description: 如何判断它真的解决？有什么可复现的公开样本或可构造夹具？
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 备选方案 / 明确非目标
+      description: 为什么不直接沿用现有方式？是否有意不做某些站点或场景？
+  - type: dropdown
+    id: area
+    attributes:
+      label: 领域
+      options:
+        - 可靠性与恢复
+        - 长视频 / 内存 / 性能
+        - 媒体格式与真实站点兼容性
+        - UI / 无障碍 / 权限体验
+        - 测试、构建、文档与发布
+        - 其他
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: 范围确认
+      options:
+        - label: 此建议不要求绕过 DRM、付费墙、访问控制或专有签名，也不要求增加遥测。
+          required: true

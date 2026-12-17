@@ -98,7 +98,7 @@ manifestErrors: 0               runtimeErrors: 0
 
 截图为 [chrome-windows-extensions-installed.png](docs/screenshots/chrome-windows-extensions-installed.png)。
 
-**驱动方式。** 使用不注入任何下载拦截的原始 CDP 脚本 [installed-chrome-smoke.mjs](tests/e2e/installed-chrome-smoke.mjs)。测试下载目录显式指定为 `C:\Users\ztmdsbt\AppData\Local\VDH-ChromeTest\downloads`（由临时测试配置的下载目录偏好控制），不写默认用户下载目录。测试夹具仍全部在 `127.0.0.1` 随机端口。
+**驱动方式。** 使用不注入任何下载拦截的原始 CDP 脚本 [installed-chrome-smoke.mjs](tests/e2e/installed-chrome-smoke.mjs)。测试下载目录显式指定为临时测试配置下的 `downloads`（由一次性 Chrome profile 的下载目录偏好控制），不写默认用户下载目录。测试夹具仍全部在 `127.0.0.1` 随机端口。
 
 | 验收项 | 结果 | 落盘与独立验证 |
 | --- | --- | --- |
@@ -110,7 +110,7 @@ manifestErrors: 0               runtimeErrors: 0
 
 实际 popup 渲染：[chrome-windows-popup-hls.png](docs/screenshots/chrome-windows-popup-hls.png)、[chrome-windows-popup-jobs.png](docs/screenshots/chrome-windows-popup-jobs.png)。
 
-**还没证明：** 该 Windows 验收只覆盖本地夹具的直链/HLS/DASH，不等于真实站点（尤其 X）在 Windows 上的兼容性；仍通过打开扩展 popup 页面（带 tabId）驱动而非系统鼠标点击工具栏图标；没有验证正式版 Chrome 158 主配置手动点「加载已解压的扩展程序」的 GUI 流程（Computer Use 对该应用的授权请求超时，未绕过）。测试期间 Chrome 曾短暂把探测文件写入真实 `D:\ztmdsbt\Downloads`；已按创建的精确文件名清理并确认无残留，未动用户原有文件。
+**还没证明：** 该 Windows 验收只覆盖本地夹具的直链/HLS/DASH，不等于真实站点（尤其 X）在 Windows 上的兼容性；仍通过打开扩展 popup 页面（带 tabId）驱动而非系统鼠标点击工具栏图标；没有验证正式版 Chrome 主配置手动点「加载已解压的扩展程序」的 GUI 流程（Computer Use 对该应用的授权请求超时，未绕过）。测试期间 Chrome 曾短暂把探测文件写入测试机的默认 Downloads；已按创建的精确文件名清理并确认无残留，未动原有文件。
 
 ## 4. 产物验证口径
 

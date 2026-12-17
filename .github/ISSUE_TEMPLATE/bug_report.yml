@@ -1,0 +1,75 @@
+name: 缺陷报告
+description: 报告可复现的错误、卡住、错误保存或崩溃
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢报告。提交前请移除 cookie、令牌、带签名的私有 URL、个人下载路径与受保护视频内容。安全问题请走私密渠道。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 实际发生了什么
+      description: 任务状态、错误代码/文案、文件是否落盘以及能否播放。
+      placeholder: 例如：HLS 任务到“正在本机合并”卡住；ffprobe 报告没有音频轨…
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+      placeholder: 应该得到可播放文件、明确错误或可重试状态…
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 最小复现步骤
+      placeholder: |
+        1. 打开 … 公开测试页 / 自建夹具
+        2. 选择 … 画质并保存
+        3. 观察到 …
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: 浏览器与版本
+      placeholder: Chrome 159.0.x / Chrome for Testing / Chromium；不要只写“最新版”
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统与安装方式
+      placeholder: Windows 11；开发者模式加载已解压扩展
+    validations:
+      required: true
+  - type: dropdown
+    id: media-kind
+    attributes:
+      label: 媒体类型
+      options:
+        - 直链完整文件（MP4/WebM 等）
+        - HLS 点播
+        - DASH 点播
+        - 不确定 / 仅 blob 或其他失败
+        - 与媒体保存无关（界面/设置等）
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 证据
+      description: 可公开的截图、脱敏错误信息或去标识的清单结构；不要上传真实视频或敏感链接。
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私与范围确认
+      options:
+        - label: 我已移除 cookie、令牌、个人路径与私密媒体内容；问题不涉及绕过 DRM/访问控制。
+          required: true
+        - label: 我搜索了已有 issue，确认不是重复报告。
+          required: true

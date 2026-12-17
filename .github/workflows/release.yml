@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Verify, build and publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Validate release version consistency
+        run: |
+          node --input-type=module - <<'NODE'
+          import fs from "node:fs";
+          const manifest = JSON.parse(fs.readFileSync("extension/manifest.json", "utf8"));
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+          const tag = process.env.GITHUB_REF_NAME;
+          if (tag !== `v${manifest.version}`) throw new Error(`Tag ${tag} != v${manifest.version}`);
+          if (pkg.version !== manifest.version || lock.version !== manifest.version || lock.packages[""].version !== manifest.version) throw new Error("package.json / package-lock.json / manifest version mismatch");
+          if (!fs.readFileSync("CHANGELOG.md", "utf8").includes(`## [${manifest.version}]`)) throw new Error("CHANGELOG missing current version");
+          console.log(`Release version OK: ${tag}`);
+          NODE
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Install matching Chrome for Testing
+        run: ./node_modules/.bin/playwright-core install chromium
+      - name: Unit tests
+        run: npm test
+      - name: Real Chrome extension E2E + destination check
+        run: npm run test:e2e
+      - name: Build release artifacts
+        run: npm run build
+      - name: Publish artifacts to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/*.zip dist/SHA256SUMS.txt --title "Video Download Helper $TAG" --generate-notes --verify-tag
+          fi
