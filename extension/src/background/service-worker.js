@@ -7,6 +7,9 @@ import {
 } from '../shared/media.js';
 import { buildDownloadPath, sanitizeFilename } from '../shared/naming.js';
 import {
+  ACTIVE_BADGE_COLOR, DEFAULT_ACTION_TITLE, IDLE_BADGE_COLOR, summarizeToolbar,
+} from '../shared/toolbar.js';
+import {
   closeOffscreenIfIdle, engineCancel, engineGetState, engineInspect, engineRelease, engineStart, hasOffscreenDocument,
 } from './engine-bridge.js';
 import {
@@ -22,6 +25,7 @@ const ready = initJobStore().then(async () => { await reconcileJobsOnStartup(); 
 let inspectingCount = 0;
 let offscreenCloseTimer = null;
 let jobsBroadcastTimer = null;
+let toolbarRender = Promise.resolve();
 const tabChangeTimers = new Map();
 const syncingDownloads = new Set();
 const adoptingEngineOutput = new Set();
@@ -32,18 +36,20 @@ function emitJobsSoon() {
   jobsBroadcastTimer = setTimeout(() => {
     jobsBroadcastTimer = null;
     chrome.runtime.sendMessage({ type: 'background.jobsChanged', jobs: listPublicJobs() }).catch(() => {});
+    refreshToolbarStatus();
   }, 70);
 }
 function emitJobsNow() {
   if (jobsBroadcastTimer) { clearTimeout(jobsBroadcastTimer); jobsBroadcastTimer = null; }
   chrome.runtime.sendMessage({ type: 'background.jobsChanged', jobs: listPublicJobs() }).catch(() => {});
+  refreshToolbarStatus();
 }
 function scheduleTabChange(tabId) {
   if (tabChangeTimers.has(tabId)) return;
   tabChangeTimers.set(tabId, setTimeout(async () => {
     tabChangeTimers.delete(tabId);
     try {
-      await updateBadge(tabId);
+      await refreshToolbarStatus();
       chrome.runtime.sendMessage({ type: 'background.tabChanged', tabId }).catch(() => {});
     } catch { /* tab may be gone */ }
   }, 150));
@@ -51,15 +57,36 @@ function scheduleTabChange(tabId) {
 setRegistryChangeHandler((tabId) => scheduleTabChange(tabId));
 registerWebRequestListeners();
 
-async function updateBadge(tabId) {
-  try {
-    const tab = await chrome.tabs.get(tabId);
-    if (!normalizeHttpUrl(tab.url)) { await chrome.action.setBadgeText({ tabId, text: '' }); return; }
-    const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' });
-    const count = candidates.length;
-    await chrome.action.setBadgeText({ tabId, text: count ? (count > 99 ? '99+' : String(count)) : '' });
-    await chrome.action.setBadgeBackgroundColor({ tabId, color: '#e65324' });
-  } catch { try { await chrome.action.setBadgeText({ tabId, text: '' }); } catch { /* noop */ } }
+// One serialized renderer owns every toolbar write. Active work always wins
+// over the idle per-page candidate count, so progress cannot be overwritten by
+// tab events or by stale asynchronous renders.
+function refreshToolbarStatus() {
+  toolbarRender = toolbarRender.catch(() => {}).then(async () => {
+    let summary = summarizeToolbar(getJobsInternal());
+    let candidateCount = 0;
+    if (summary.state === 'idle') {
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+        if (tab?.id && normalizeHttpUrl(tab.url)) {
+          const candidates = await getMergedCandidates(tab.id, { url: tab.url, title: tab.title || '' });
+          candidateCount = candidates.length;
+        }
+      } catch { candidateCount = 0; }
+      // Work may have started while candidates were being merged.
+      summary = summarizeToolbar(getJobsInternal());
+    }
+    if (chrome.action.setBadgeTextColor) await chrome.action.setBadgeTextColor({ color: '#ffffff' });
+    if (summary.state === 'active') {
+      await chrome.action.setBadgeBackgroundColor({ color: ACTIVE_BADGE_COLOR });
+      await chrome.action.setTitle({ title: summary.title });
+      await chrome.action.setBadgeText({ text: summary.badgeText });
+      return;
+    }
+    await chrome.action.setBadgeBackgroundColor({ color: candidateCount ? IDLE_BADGE_COLOR : ACTIVE_BADGE_COLOR });
+    await chrome.action.setTitle({ title: candidateCount ? `${DEFAULT_ACTION_TITLE} · 发现 ${candidateCount} 个可保存的视频` : DEFAULT_ACTION_TITLE });
+    await chrome.action.setBadgeText({ text: candidateCount ? (candidateCount > 99 ? '99+' : String(candidateCount)) : '' });
+  }).catch(() => {});
+  return toolbarRender;
 }
 
 async function getSettings() {

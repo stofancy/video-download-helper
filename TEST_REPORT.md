@@ -9,16 +9,16 @@
 
 | 套件 | 命令 | 结果 |
 | --- | --- | --- |
-| 单元测试 | `npm test` | **16 / 16 通过** |
+| 单元测试 | `npm test` | **20 / 20 通过** |
 | 真实 Chromium 扩展端到端 | `node tests/e2e/run.mjs` | **13 / 13 通过**，约 19 秒 |
 | Chrome 真实保存位置检查 | `node tests/e2e/filename-check.mjs` | **通过** |
-| Service Worker 重启恢复（故障注入） | `node tests/e2e/recovery.mjs` | **通过**：成品 Blob 就绪且尚未交给 Chrome 时强制停止 worker；新 worker 接管同一 Blob 并完成保存，恰好 1 个可播放文件 |
+| Service Worker 重启恢复（故障注入） | `node tests/e2e/recovery.mjs` | **通过**：成品 Blob 就绪且尚未交给 Chrome 时强制停止 worker；新 worker 接管同一 Blob 并完成保存，恰好 1 个可播放文件；同时断言活动期间工具栏图标真实显示百分比角标与动态 tooltip |
 | 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播 |
 | Windows 已安装扩展冒烟（额外） | `VDH_CDP=… VDH_DOWNLOAD_DIR_WSL=… npm run test:installed` | **通过**：直链 / HLS 180p / DASH 分离轨均落盘；额外复现并覆盖了全新配置首次下载超时的重试路径（§3.4） |
 
 端到端全程：**无未捕获的扩展页面异常，无 service worker 未处理错误**。
 
-## 2. 单元测试（16）
+## 2. 单元测试（20）
 
 `node --test tests/unit/*.test.mjs`
 
@@ -33,6 +33,7 @@
 - 时长、字节、码率、预计大小、本地时间格式化；
 - Content-Disposition（含 `filename*` UTF-8）解析；
 - MPD 解析（使用 `@xmldom/xmldom` 的 DOM 实现）：生成夹具、ISO 时长、帧率、字节范围；`$Number%04d$` / `$RepresentationID$` / `$Bandwidth$` / `$Time$` / `$$` 展开；SegmentTemplate duration、startNumber、presentationTimeOffset；SegmentTimeline repeat / r=-1；SegmentList + 嵌套 BaseURL + range；SegmentBase/单文件；多 Period 结构；dynamic 类型；非 MPD 报错。
+- 工具栏状态模型：空闲不带角标；单任务取整并封顶 99%（Chrome 保存前不虚报 100%）；多任务平均进度；终态不参与活动计数；异常进度夹紧到 0–100%。
 
 ## 3. 端到端测试（13）：真实 Chrome 中的用户路径
 
@@ -78,6 +79,7 @@ PASS real Chrome download destination: Video Download Helper/山野与落日 · 
 - **复审发现 3：DASH 的 30 秒超时原先只覆盖到响应头。** `fetchWithTimeout` 在 `fetch()` resolve 后即清定时器，随后 `response.text()/arrayBuffer()` 若卡住可以无限等待。重构为 `withFetchTimeout`：定时器覆盖响应体读取，并区分外层取消、超时、其他网络错误。**此分支尚无自动化回归夹具**，由静态审查与代码语法/全套件回归覆盖。
 - **复审发现 4：成品 Blob 在 Service Worker 重启窗口内会丢失。** 旧 `reconcileJobsOnStartup` 把仍在 offscreen `blobs` 中的任务也标成 `INTERRUPTED` 并释放结果。修复为 engine 状态返回现成 Blob 的元数据/URL，新 worker 幂等接管、写回实际画质文件名并交给 Chrome；只释放没有活跃任务认领的 Blob。见 §3.5。
 - **复审发现 5：取消 HLS/DASH 在“正在写入文件”阶段不会取消 Chrome 下载。** 旧逻辑按媒体类型分支，流任务已有 `downloadId` 时仍只调用 engine cancel 并最终把 UI 标成已取消，文件却可能继续写入。现在凡已有 `downloadId` 一律调用 `chrome.downloads.cancel`；若取消恰在 engine 已完成后、Chrome 返回 id 之前到达，交接处发现 `cancelRequested` 后立即撤销新下载。现有取消/重试 E2E 通过；写入阶段的定向故障注入仍列在路线图。
+- **1.0.1 产品修正：下载进度从弹窗移到工具栏图标。** 真实 X 下载成功后复盘：popup 只能在用户点击时查看，把状态关在第二界面里是错误的产品层级。新增 `shared/toolbar.js` 纯状态模型与后台串行 renderer；活动任务以蓝色百分比角标和动态 tooltip 全局优先显示，结束后恢复空闲候选计数。故障注入测试在任务停在 `saving` 时读取真实 `chrome.action`，断言百分比、阶段/标题 tooltip 与蓝色背景；原有 13 条 E2E 继续通过。
 
 ### 3.3 测试截图
 
