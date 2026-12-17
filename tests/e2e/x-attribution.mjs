@@ -13,7 +13,7 @@ try {
     {handle:'bob_clips',text:'He asked for Jigglypuff-style ducks and immediately wondered if he would get sued'},
     {handle:'carol_ai',text:'Day eight of vibe coding games: the stream is the product now'},
   ];
-  const fixtureHtml = `<!doctype html><html><head><title>Home / X</title><meta property="og:title" content="X 上的 Home (@home) / X"><meta property="og:image" content="https://x.com/media/shared-x-logo.jpg"></head><body><main>${tweets.map((t) => `<article data-testid="tweet"><div data-testid="User-Name"><a href="/${t.handle}">@${t.handle}</a></div><div data-testid="tweetText">${t.text}</div><div data-testid="tweetPhoto"><img src="https://x.com/media/thumb-${t.handle}.jpg" alt=""></div><div data-testid="videoPlayer"><video muted playsinline></video></div></article>`).join('')}</main><script>window.__setup=async()=>{for(const v of document.querySelectorAll('video')){const u=URL.createObjectURL(new Blob([new Uint8Array([0,0,0,16,102,116,121,112])],{type:'video/mp4'}));v.src=u;}for(const name of ['alice','bob','carol'])await fetch('/media/'+name+'-hls.m3u8',{cache:'no-store'}).catch(()=>{});};window.__setup();</script></body></html>`;
+  const fixtureHtml = `<!doctype html><html><head><title>Home / X</title><meta property="og:title" content="X 上的 Home (@home) / X"><meta property="og:image" content="https://x.com/media/shared-x-logo.jpg"></head><body><style>.video-wrap{position:relative;display:inline-block}.click-layer{position:absolute;inset:0;z-index:5;cursor:pointer}</style><main>${tweets.map((t) => `<article data-testid="tweet"><div data-testid="User-Name"><a href="/${t.handle}">@${t.handle}</a></div><div data-testid="tweetText">${t.text}</div><div data-testid="tweetPhoto"><img src="https://x.com/media/thumb-${t.handle}.jpg" alt=""></div><div data-testid="videoPlayer"><div class="video-wrap"><video muted playsinline></video><div class="click-layer" aria-hidden="true"></div></div></div></article>`).join('')}</main><script>window.__setup=async()=>{for(const v of document.querySelectorAll('video')){const u=URL.createObjectURL(new Blob([new Uint8Array([0,0,0,16,102,116,121,112])],{type:'video/mp4'}));v.src=u;}for(const name of ['alice','bob','carol'])await fetch('/media/'+name+'-hls.m3u8',{cache:'no-store'}).catch(()=>{});};window.__setup();</script></body></html>`;
   await app.context.route('https://x.com/x-attribution-fixture', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: fixtureHtml }));
   await app.context.route('https://x.com/media/*', (route) => route.fulfill({ status: 200, contentType: 'application/vnd.apple.mpegurl', headers: { 'access-control-allow-origin': '*' }, body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\nseg1.ts\n#EXT-X-ENDLIST\n' }));
   const page = await app.context.newPage(); await page.setViewportSize({ width: 1100, height: 850 });
@@ -36,7 +36,11 @@ try {
   // click that exact overlay and verify the job targets bob's manifest only.
   const secondVideo = page.locator('video').nth(1);
   await secondVideo.scrollIntoViewIfNeeded();
-  await secondVideo.hover();
+  const videoBox = await secondVideo.boundingBox();
+  const pointerX = Math.round(videoBox.x + videoBox.width / 2); const pointerY = Math.round(videoBox.y + videoBox.height / 2);
+  const topElement = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.className || '', [pointerX, pointerY]);
+  assert.match(topElement, /click-layer/, '回归条件：真实指针命中的是视频上方覆盖层，而不是 video 本身');
+  await page.mouse.move(pointerX, pointerY);
   await waitFor(async () => await page.evaluate(() => document.querySelectorAll('[data-vdh-overlay-host]')[1]?.classList.contains('visible') === true), { timeout: 5000, label: '第二条推文的视频悬浮按钮显现' });
   assert.equal(await page.evaluate(() => document.querySelectorAll('[data-vdh-overlay-host]').length), 3, '每条实际视频应有自己的悬浮按钮');
   const savedBefore = await sw.evaluate(async () => { const stored = await chrome.storage.local.get('vdh.jobs.v1'); return (stored['vdh.jobs.v1'] || []).map((job) => job.id); });

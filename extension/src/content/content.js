@@ -10,6 +10,8 @@
   let showOverlay = true;
   let lastSnapshot = '';
   let positionFrame = 0;
+  let pointerFrame = 0;
+  let pointerPoint = null;
   let scanTimer = null;
   let metadataCache = { at: 0, value: null };
 
@@ -27,6 +29,11 @@
   document.addEventListener('emptied', scheduleScan, true);
   root.addEventListener('scroll', schedulePositionUpdate, { passive: true, capture: true });
   root.addEventListener('resize', schedulePositionUpdate, { passive: true });
+  // X (and many other players) place transparent controls/captions above the
+  // <video>. Then mouseenter on the video itself never fires. Hit-test the
+  // pointer against video geometry instead of trusting event.target.
+  root.addEventListener('pointermove', onPointerMove, { passive: true, capture: true });
+  root.addEventListener('pointerleave', () => { pointerPoint = null; for (const record of records.values()) if (record.visible) scheduleHide(record); });
   root.addEventListener('popstate', () => scheduleScan(0));
 
   if (root.chrome?.storage?.onChanged) {
@@ -199,6 +206,22 @@
   function schedulePositionUpdate() {
     if (positionFrame) return;
     positionFrame = root.requestAnimationFrame(() => { positionFrame = 0; for (const record of records.values()) updatePosition(record); });
+  }
+
+  function onPointerMove(event) {
+    pointerPoint = { x: Number(event.clientX), y: Number(event.clientY) };
+    if (pointerFrame) return;
+    pointerFrame = root.requestAnimationFrame(() => {
+      pointerFrame = 0; if (!pointerPoint || !showOverlay) return;
+      for (const record of records.values()) {
+        if (!record.video.isConnected) continue;
+        const rect = record.video.getBoundingClientRect();
+        const inside = pointerPoint.x >= rect.left && pointerPoint.x <= rect.right && pointerPoint.y >= rect.top && pointerPoint.y <= rect.bottom;
+        if (inside) {
+          if (!record.visible && record.canSave !== false && rect.width >= 140 && rect.height >= 80) show(record);
+        } else if (record.visible) scheduleHide(record);
+      }
+    });
   }
 
   function showToast(record, text, type = 'info') {
