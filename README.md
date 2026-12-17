@@ -1,4 +1,4 @@
-# Video Download Helper 1.1.2（早期预览）
+# Video Download Helper 1.1.3（早期预览）
 
 > 把网页里已经能播放的视频，变成真正属于你的本地文件。**纯本机、无服务器、无站点硬编码适配器。**
 
@@ -102,7 +102,7 @@
 | HLS 独立音频组（EXT-X-MEDIA / AUDIO） | ✅ 支持并实测 | 折叠主清单+子清单，自动配对并合并音轨 |
 | HLS 标准 AES-128 加密（公开密钥） | ✅ 支持并实测 | 本机取密钥并解密；不会绕过 DRM |
 | HLS fMP4 分片 | ☑ 设计支持 | 由 MediaBunny HLS 读取器处理；自动化夹具目前覆盖 TS 分片 |
-| DASH 单 Period 点播：SegmentTemplate（Number/Timeline）、SegmentList、SegmentBase/单文件、多 BaseURL | ✅ 支持并实测（模板/时间线完整流程；其余解析有单测） | 解析 MPD、下载 fMP4 分片，本机合并视频与音频为 MP4 |
+| DASH 单 Period 点播：SegmentTemplate（Number/Timeline）、SegmentList、SegmentBase/单文件、多 BaseURL | ✅ 模板/时间线有完整端到端下载；其余解析路径尚待独立端到端夹具 | 解析 MPD、下载 fMP4 分片，本机合并视频与音频为 MP4 |
 | 真实公开的复杂 HLS/DASH 清单 | ✅ 探测实测 | Mux 5 档 HLS、Akamai 10 档 DASH 均可正确读取元数据；Mux 点播完成真实下载与合并 |
 | 直播 HLS/DASH | ❌ 不支持 | 明确提示「这是直播流」，不启动任务 |
 | 多 Period DASH（广告/拼接） | ❌ 暂不支持 | 明确提示；单 Period 才可保证完整成片 |
@@ -130,10 +130,11 @@
 
 ## 测试与验证
 
-当前仓库的自动化结果（2026-12-15 初测，2026-12-17 复审重跑；Chromium 159）：
+当前仓库的自动化结果（2026-12-15 初测；2026-12-17 复审；2026-12-18 纯端到端整改）：
 
-- **单元测试 28/28**：文件名/模板/设置规范化、媒体分类、画质排序、格式化、MPD 各种模板/时间线/BaseURL/范围解析、工具栏进度/终态模型、流媒体体积预算边界。
-- **真实扩展端到端 13/13**：直链悬浮按钮与弹窗下载、HLS 两档画质选择/默认最佳、HLS 独立音轨、AES-128、DASH 分离音视频合并、blob 边界、空状态、设置持久化、取消/重试、历史清理；所有视频产物经 **ffprobe** 验证为 H.264 + AAC 可播放文件；全程 0 个未捕获扩展页面异常。
+> **验收政策：只用端到端交付。** 仓库不包含单元测试，不设单元测试脚本或 CI 门禁；`npm test` 只是真实 Chrome E2E 的别名。验收必须从用户路径触发，成功看真实文件和用户可见状态，失败看不该发生的副作用。
+- **真实扩展端到端核心路径 13/13**：直链悬浮按钮与弹窗下载、HLS 两档画质选择/默认最佳、HLS 独立音轨、AES-128、DASH 分离音视频合并、blob 边界、空状态、设置持久化、取消/重试、历史清理；所有视频产物经 **ffprobe** 验证为 H.264 + AAC 可播放文件；全程 0 个未捕获扩展页面异常。
+- **超大流预算保护（真实 Chrome E2E）**：声明 4 Gbps × 3 s 的 HLS 在默认 1 GB 上限下被拒绝，`SIZE_BUDGET_EXCEEDED` 原因可见；断言任何媒体分片请求为 0、下载目录为空，工具栏真实显示红色 `!` 并可通过打开 popup 清除；随后经真实设置表单改为不限制并点重试，实际下载分片、生成一个经 ffprobe 验证的 H.264+AAC/640×360/3 s MP4。此 E2E 曾抓到旧预检在探测阶段请求了 1 个 `.ts`，修复为只读清单的预检后才通过。
 - **Service Worker 重启恢复（故障注入）**：在 DASH 成品 Blob 已生成、尚未交给 Chrome 下载时通过 CDP 强制停止扩展 service worker；新 worker 从 offscreen 恢复现有 Blob，同一任务完成、只生成一个可播放文件（773,643 字节，H.264 640×360 + AAC，3 s）。旧实现会错误变为 `INTERRUPTED` 并丢失结果。同一测试还断言停止前工具栏真实显示百分比进度与动态 tooltip。
 - **X 多视频归属与悬浮按钮（隔离合成页面）**：在本地 x.com 源下模拟三条带 blob video 的推文与三条 HLS 请求，扩展三张卡片分别显示各自的 @handle 与推文正文；悬停并点击第二条视频上的悬浮按钮，创建的任务只指向第二条推文的流。不会回退到共享 og:title，也不会把页面 URL 当封面。
 - **打开已保存文件的手势回归**：真实点击 popup 的「打开文件」，在 popup 自身 JS realm 断言 `chrome.downloads.open(downloadId)` 在用户激活仍为 active 时被调用；防止再次退化到要求手势的 service worker 调用。
@@ -146,10 +147,9 @@
 ### 重新运行测试
 
 ```bash
-npm install                 # devDependencies: playwright-core, @xmldom/xmldom, mediabunny
-npm test                    # 28 个 Node 单元测试
-npm run test:e2e            # 真实 Chromium：13 条扩展路径 + 保存位置/文件名 + SW 重启恢复（约 25 秒）
-npm run test:all            # 单元 + 端到端
+npm install                 # devDependencies: playwright-core, mediabunny
+npm test                    # 仅真实 Chrome E2E（= npm run test:e2e）
+npm run test:e2e            # 13 条核心路径 + 文件名/保存位置 + SW 恢复 + X 归属 + 打开文件手势 + 超大流预算保护
 npm run build               # 校验并生成 dist/ 的 Chrome 扩展包与源码包
 ```
 
@@ -194,8 +194,7 @@ extension/                    可直接加载的 Chrome 扩展
     options/                  设置中心
     shared/                   媒体分类、命名、设置、MPD、格式化纯函数
 tests/
-  unit/                       28 个纯 Node 单测
-  e2e/                        真实 Chrome 端到端、CDP 文件名检查、服务器、夹具
+  e2e/                        唯一自动化套件：真实 Chrome 端到端、CDP 文件名检查、服务器、夹具
   fixtures/                   本地测试页面与 ffmpeg 生成的公开测试媒体
 docs/                         产品/架构/测试/截图
 scripts/                      图标生成、构建与打包

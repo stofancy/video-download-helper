@@ -1,6 +1,6 @@
 # 验证报告
 
-日期：2026-12-15 初测；2026-12-17 复审并重跑。
+日期：2026-12-15 初测；2026-12-17 复审并重跑；2026-12-18 按用户要求整改为纯 E2E 验收。
 环境：WSL Ubuntu；Node v25.7.0；ffmpeg / ffprobe 7.0.2。原自动化套件使用 Linux Chrome for Testing 159.0.8154.6（Playwright chromium-1255）；复审另在 Windows 的 **Chrome for Testing 159.0.8154.6** 独立配置里做了一次真实安装后验收。
 
 > 所有测试文件、测试页面和短视频夹具均在仓库内生成。端到端测试只启动临时 Chrome 配置文件与 `127.0.0.1` 随机端口，不接触用户浏览器配置。
@@ -9,36 +9,28 @@
 
 | 套件 | 命令 | 结果 |
 | --- | --- | --- |
-| 单元测试 | `npm test` | **28 / 28 通过** |
+| 统一入口 | `npm test` / `npm run test:e2e` | **仅真实 Chrome E2E；仓库已无单元测试、无单元门禁** |
 | 真实 Chromium 扩展端到端 | `node tests/e2e/run.mjs` | **13 / 13 通过**，约 19 秒 |
 | Chrome 真实保存位置检查 | `node tests/e2e/filename-check.mjs` | **通过** |
 | Service Worker 重启恢复（故障注入） | `node tests/e2e/recovery.mjs` | **通过**：成品 Blob 就绪且尚未交给 Chrome 时强制停止 worker；新 worker 接管同一 Blob 并完成保存，恰好 1 个可播放文件；同时断言活动期间工具栏图标真实显示百分比角标与动态 tooltip |
 | X 多视频归属 + 独立缩略图 + 视频悬浮按钮（合成 x.com 源） | `node tests/e2e/x-attribution.mjs` | **通过**：3 条 blob video + 3 条 HLS 请求分别归属到各自 @handle、正文与各自 poster（非共享 logo）；悬停并点击第二条视频的悬浮按钮，创建任务只指向第二条推文的流；focused permalink 视频在 article 外仍正确归属 @solo_dev |
 | 打开文件用户手势 | `node tests/e2e/open-file.mjs` | **通过**：真实点击完成的「打开文件」，popup realm 记录 `chrome.downloads.open(savedDownloadId)` 且 `navigator.userActivation.isActive===true`；无错误 toast |
+| 超大 HLS 预算拦截 + 失败反馈 + 覆盖后重试 | `node tests/e2e/budget-guard.mjs` | **通过**：真实页面声明 4 Gbps × 3 s；默认 1 GB 时任务 `failed/SIZE_BUDGET_EXCEEDED`，工具栏红色 `!`，打开 popup 后清除；**0 个 `.ts` 请求、0 个文件**。通过真实 options 表单改为不限制并重试，下载分片并落盘 1 个可播放 H.264+AAC/640×360/3 s MP4 |
 | 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播 |
 | Windows 已安装扩展冒烟（额外） | `VDH_CDP=… VDH_DOWNLOAD_DIR_WSL=… npm run test:installed` | **通过**：直链 / HLS 180p / DASH 分离轨均落盘；额外复现并覆盖了全新配置首次下载超时的重试路径（§3.4） |
 
 端到端全程：**无未捕获的扩展页面异常，无 service worker 未处理错误**。
 
-## 2. 单元测试（28）
+## 2. 验收政策：只用端到端交付
 
-`node --test tests/unit/*.test.mjs`
+- **禁止单元测试**：`tests/unit/` 及所有纯函数/mock 单测已删除；不安装只为单测服务的依赖；源码包不再包含单测目录。
+- **唯一自动化门禁**：`npm test` 与 `npm run test:e2e` 等价，运行真实 Chrome 扩展的 E2E 与构建；CI / Release 不再有 `Unit tests` 步骤。
+- **验收条件从用户结果倒推**：
+  1. 成功：从真实页面/真实点击开始，完成真实任务，文件实际落盘，由 `ffprobe` 验证编码/尺寸/时长，并核对用户可见状态；
+  2. 失败：必须能观察到明确原因/工具栏或弹窗状态，同时断言不得发生的副作用（例如超预算任务必须 0 媒体分片请求、0 文件）；
+  3. 不接受：只断言内部函数返回值、mock 对象、内部调用次数，或只给日志而没有最终产物/用户边界证据。
 
-覆盖内容：
-
-- 文件名安全：去除路径分隔符/非法字符/双向控制字符、Windows 保留名、长度限制、中文与全角标点规范化；
-- 目录安全：`../../etc/passwd` 降为 `etc/passwd`、最多三层、不能绝对路径；
-- 文件名模板：`{title}` `{quality}` `{domain}` `{date}`、未知占位符保留、非法输入回退、域名去 `www.`；
-- 设置规范化：未知字段丢弃、值域/默认、模板长度、画质偏好；
-- 媒体分类：直链扩展/MIME、只收完整 `media/dom/main_frame` 而不收 XHR `.mp4` 分片、`.ts/.m4s` 拒绝、HLS/DASH MIME、`googlevideo` 过滤、blob/javascript 拒绝；
-- 扩展名选择与画质变体排序、最佳/最小选择、live/disabled 过滤；
-- 时长、字节、码率、预计大小、本地时间格式化；
-- Content-Disposition（含 `filename*` UTF-8）解析；
-- MPD 解析（使用 `@xmldom/xmldom` 的 DOM 实现）：生成夹具、ISO 时长、帧率、字节范围；`$Number%04d$` / `$RepresentationID$` / `$Bandwidth$` / `$Time$` / `$$` 展开；SegmentTemplate duration、startNumber、presentationTimeOffset；SegmentTimeline repeat / r=-1；SegmentList + 嵌套 BaseURL + range；SegmentBase/单文件；多 Period 结构；dynamic 类型；非 MPD 报错。
-- 工具栏状态模型：空闲不带角标；单任务取整并封顶 99%（Chrome 保存前不虚报 100%）；多任务平均进度；终态不参与活动计数；异常进度夹紧到 0–100%；完成 ✓/失败 ! 有独立状态且活动任务优先；无 notice 的终态历史不产生常驻提示。
-- 流媒体内存预算：不限制/缺失放行；超过上限返回 `SIZE_BUDGET_EXCEEDED` 与预计/上限；最小画质或显式低画质可通过；未知变体交还引擎报 VARIANT_GONE；缺失估计不虚报精度；声明的 BANDWIDTH × duration 回归。
-
-## 3. 端到端测试（13）：真实 Chrome 中的用户路径
+## 3. 端到端核心路径（13）：真实 Chrome 中的用户路径
 
 测试基础设施：[`tests/e2e/harness.mjs`](tests/e2e/harness.mjs) 以 `--headless=new` 启动临时 Chrome，再经 CDP 连接，加载 [`extension/`](extension/)，真实运行 service worker、offscreen 文档和内容脚本。测试服务器 [`tests/e2e/server.mjs`](tests/e2e/server.mjs) 支持 Range 请求与可控延迟（只在测试内）。
 
@@ -151,15 +143,22 @@ manifestErrors: 0               runtimeErrors: 0
 
 ### 3.8 长流媒体预算保护（v1.1.0）
 
-针对 P0 #4：HLS/DASH 输出整体在内存中组装，用户可能在不知情时启动数 GB 的 4K 任务。v1.1.0 增加设置项 `maxStreamMegabytes`（256/512/1024/2048/0，默认 1024 MB）。`startStreamJob` 在 `engineStart` 前做轻量 `engineInspect`，按用户实际选中的变体（显式 ID 或偏好）计算预计字节数；超限直接 `failJob(SIZE_BUDGET_EXCEEDED)`，不下载任何媒体分片。错误文案同时显示预计大小、上限与可行动建议。直链不受限。
+针对 P0 #4：HLS/DASH 输出整体在内存中组装，用户可能在不知情时启动数 GB 的 4K 任务。v1.1.0 增加设置项 `maxStreamMegabytes`（256/512/1024/2048/0，默认 1024 MB）。v1.1.3 起预检改为 **manifest-only**：HLS 只读取主清单与目标媒体清单的 BANDWIDTH / EXTINF 时长，DASH 只读 MPD；在 `engineStart` 前计算预计字节数，超限直接 `failJob(SIZE_BUDGET_EXCEEDED)`，不请求任何初始化或媒体分片。错误文案同时显示预计大小、上限与可行动建议。直链不受限。
 
-验证边界：纯预算模型 6 个单测；真实 E2E 覆盖启用默认预算下的 HLS/DASH 正常路径与设置保存/恢复；未做真实超大流拒绝的网络 E2E，也未证明 256–2048 MB 内一定不会内存不足。该保护是边界护栏，不是流式内存架构。
+**E2E 抓到真实缺陷：** 初版预算 E2E `budget-guard.mjs` 在真实 Chrome 发现旧预检调用 `engineInspect`（MediaBunny 探测轨）已经请求了 1 个 `.ts`，与“下载分片前拒绝”的声明不符。初始单测无法发现这个网络副作用。改成只读清单计划后同一 E2E 通过：
+
+- 声明 4 Gbps × 3 s 的 `/oversize.html` 候选在默认 1 GB 上限下失败，错误码 `SIZE_BUDGET_EXCEEDED`、无 downloadId；
+- 服务端请求日志断言 `.ts` 分片为 0，下载临时目录为空；
+- 真实工具栏 `getBadgeText/getTitle/getBadgeBackgroundColor` 显示红色 `!`、下载失败标题与 RGB(217,48,37)，打开 popup 读取任务详情后 `!` 被清除；
+- 在真实 options 表单把上限设为不限制并保存，点击失败任务的「重试」，真实下载分片、落盘恰好一个 MP4，ffprobe 为 H.264 640×360 + AAC、时长 3 s。
+
+验证边界：真实 E2E 只覆盖 4 Gbps HLS 的超限拒绝与解除限制重试；DASH 预算估算仍由代码路径覆盖，尚无独立超限 DASH 夹具；也未证明 256–2048 MB 内一定不会内存不足。该保护是边界护栏，不是流式内存架构。
 
 ### 3.9 工具栏终态反馈（v1.1.1）
 
 进度只在运行时有意义；用户关闭 popup 后仍需要知道任务最终成功或失败。新增内存态 notice：Chrome 下载完成时工具栏绿色 `✓` +「已保存到下载目录 — 标题」，5 秒或切换到其他页面即清除；失败时红色 `!` +「下载失败 — 标题」，持续到用户打开 popup 查询 `jobs.list`（或启动新任务/取消）。活动任务始终优先，不会因为一个旧失败遮住新的进度。
 
-E2E 在 `open-file.mjs` 真实完成下载后直接读取 `chrome.action.getBadgeText/getTitle`，断言 `✓` 与已保存文案。失败/优先/无 notice 规则由纯模型单测覆盖；真实失败提示的端到端注入未单独做，属于后续加固。
+`open-file.mjs` 在真实完成下载后读取 `chrome.action.getBadgeText/getTitle`，断言绿色 `✓`/颜色与已保存文案；`budget-guard.mjs` 在真实超预算失败后断言红色 `!`、失败标题与颜色，打开 popup 后清除。这样成功和失败两条终态反馈都由真实 Chrome 的端到端路径验收。
 
 ## 4. 产物验证口径
 
@@ -188,8 +187,8 @@ E2E 在 `open-file.mjs` 真实完成下载后直接读取 `chrome.action.getBadg
 - 未做真实 Chrome Web Store 上传审核；未在 macOS 验证；Windows 已补做 Chrome for Testing 159 的已安装扩展冒烟（§3.4），但未在正式版 Chrome 158 用户主配置完成手动安装流程；
 - 未测试真实站点的登录态/付费内容/Referer 保护链接；对这类站点链接可能失败，不属于「已验证成功」；
 - 新加的 DASH 响应体超时没有自动化回归测试；下载看门狗只在 Windows CFT 全新配置的实测中触发过，Linux 自动化套件无法稳定复现该环境现象；
-- 未测试 YouTube、DRM、直播、多 Period DASH 的完整失败端到端（代码有显式拒绝/提示，部分单元未覆盖网络失败分支）；
-- HLS fMP4 读取器由 MediaBunny 提供，但自动化夹具只覆盖 TS 分片与 AES-128 TS；DASH SegmentList/SegmentBase 目前是解析级单测，未各自做完整下载端到端；
+- 未测试 YouTube、DRM、直播、多 Period DASH 的完整失败端到端（代码有显式拒绝/提示，但缺少真实用户路径的 E2E）；
+- HLS fMP4 读取器由 MediaBunny 提供，但自动化夹具只覆盖 TS 分片与 AES-128 TS；DASH SegmentList/SegmentBase 只有解析路径支持，尚无各自完整下载的端到端验收；
 - 未实测超大文件导致的内存上限与崩溃恢复；已知整个成片驻留内存；
 - Service Worker 重启恢复已覆盖“引擎已完成、Blob 存在但 Chrome 尚未接受下载”的故障注入（§3.5）；尚未对“引擎转换进行中 SW 重启”“Chrome 写入期间取消”“Blob TTL 恰逢长保存/恢复”和孤立 Blob 释放做同样强度的故障注入，它们目前由代码审查与现有取消/重试用例支撑；
 - 真正用户从工具栏点击 action popup 的窗口挂载方式未由 Playwright 驱动（Playwright 无法点击浏览器工具栏）；测试将同一 popup 页面作为扩展页在真实 Chrome 中加载并绑定目标 tabId，所有页面/消息/下载路径一致。`page.getState` 的 active-tab 解析与 popup 页面预览回退均在共享后台代码中。

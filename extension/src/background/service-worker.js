@@ -6,12 +6,11 @@ import {
   chooseExtension, hostnameOf, normalizeHttpUrl, variantLabel as makeVariantLabel,
 } from '../shared/media.js';
 import { buildDownloadPath, sanitizeFilename } from '../shared/naming.js';
-import { evaluateStreamBudget } from '../shared/budget.js';
 import {
   ACTIVE_BADGE_COLOR, DEFAULT_ACTION_TITLE, FAILURE_BADGE_COLOR, IDLE_BADGE_COLOR, SUCCESS_BADGE_COLOR, summarizeToolbar,
 } from '../shared/toolbar.js';
 import {
-  closeOffscreenIfIdle, engineCancel, engineGetState, engineInspect, engineRelease, engineStart, hasOffscreenDocument,
+  closeOffscreenIfIdle, engineBudgetCheck, engineCancel, engineGetState, engineInspect, engineRelease, engineStart, hasOffscreenDocument,
 } from './engine-bridge.js';
 import {
   dismissCandidate, getInspectResult, getMergedCandidates, getOpaqueCount, handleTabRemoved,
@@ -347,15 +346,17 @@ async function startStreamJob(job) {
   try {
     const settings = await getSettings();
     if (Number(settings.maxStreamMegabytes) > 0) {
-      // Refuse an oversized HLS/DASH job before fetching any media segments.
-      const inspection = await engineInspect(job.source.url, job.kind);
-      const current = getJob(job.id);
-      if (!current || TERMINAL_STATUSES.includes(current.status)) return;
-      const verdict = evaluateStreamBudget({
-        variants: inspection.variants || [], duration: inspection.duration,
-        variantId: job.source.variantId || null, preference: job.preference || 'best',
+      // Manifest-only planning: refuse an oversized HLS/DASH job before any
+      // media init or segment bytes are fetched. The explicit height comes from
+      // the label the user actually selected; auto mode uses the preference.
+      const heightMatch = /\b(\d{3,4})p\b/.exec(String(job.source.variantLabel || ''));
+      const verdict = await engineBudgetCheck({
+        url: job.source.url, kind: job.kind, preference: job.preference || 'best',
+        targetHeight: job.source.variantId && heightMatch ? Number(heightMatch[1]) : null,
         maxMegabytes: settings.maxStreamMegabytes,
       });
+      const current = getJob(job.id);
+      if (!current || TERMINAL_STATUSES.includes(current.status)) return;
       if (!verdict.allowed) {
         await failJob(job.id, { code: verdict.code, message: verdict.message });
         return;

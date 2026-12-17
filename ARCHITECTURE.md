@@ -1,4 +1,4 @@
-# 架构说明（1.1.2）
+# 架构说明（1.1.3）
 
 ## 1. 总览
 
@@ -149,6 +149,8 @@ download.start → 创建 job (queued/preparing) → engine.start（立即 accep
 | `canceled` | 用户取消，可重试 | 是 |
 
 **持久化**：`chrome.storage.local` 键 `vdh.jobs.v1`；每次变更 70ms 合并写入，关键节点 `flushJobStore()`；最多 80 条，终态保留 30 天。重启 service worker 时 `initJobStore` 读取；`reconcileJobsOnStartup` 对无 downloadId 且不在 offscreen active/queued 中的任务标记 `INTERRUPTED`；有 downloadId 的任务通过 `chrome.downloads.search` 重新同步。
+
+**体积预检**：对启用了 `maxStreamMegabytes` 的流式任务，`startStreamJob` 先请求 offscreen `engine.budget`；HLS 仅抓取主清单与目标媒体清单的 BANDWIDTH/EXTINF，DASH 仅解析 MPD，绝不请求初始化或媒体分片。超限在 `engineStart` 前转为 `SIZE_BUDGET_EXCEEDED`；直链不经过此预检。
 
 **取消**：直接文件调用 `chrome.downloads.cancel` 并同步；流任务设 `cancelRequested`，若引擎已接管则 `engine.cancel` → AbortController/`input.dispose`/`conversion.cancel` → engine.canceled；未接管则直接取消。3.5 秒兜底防止事件丢失。
 

@@ -7,16 +7,18 @@
 import { estimateBytes, formatBytes } from './format.js';
 import { pickDefaultVariant } from './media.js';
 
-export function chooseBudgetVariant(variants = [], { variantId = null, preference = 'best' } = {}) {
+export function chooseBudgetVariant(variants = [], { variantId = null, preference = 'best', targetHeight = null } = {}) {
   const usable = (variants || []).filter((variant) => variant && !variant.live && !variant.disabled);
   if (variantId) return usable.find((variant) => String(variant.id) === String(variantId)) || null;
+  const height = Number(targetHeight);
+  if (height > 0) return usable.find((variant) => Number(variant.height) === height) || null;
   return pickDefaultVariant(usable, preference);
 }
 
-export function evaluateStreamBudget({ variants = [], duration = null, variantId = null, preference = 'best', maxMegabytes = 0 } = {}) {
+export function evaluateStreamBudget({ variants = [], duration = null, variantId = null, preference = 'best', targetHeight = null, maxMegabytes = 0 } = {}) {
   const limitMb = Number(maxMegabytes);
   if (!Number.isFinite(limitMb) || limitMb <= 0) return { allowed: true, expectedBytes: null, limitBytes: null, message: '' };
-  const variant = chooseBudgetVariant(variants, { variantId, preference });
+  const variant = chooseBudgetVariant(variants, { variantId, preference, targetHeight });
   if (!variant) return { allowed: true, expectedBytes: null, limitBytes: limitMb * 1024 * 1024, message: '' };
   const rawEstimate = estimateBytes(variant, duration ?? variant.duration ?? null);
   const expectedBytes = rawEstimate == null ? null : Number(rawEstimate);

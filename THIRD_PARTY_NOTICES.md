@@ -18,13 +18,7 @@ This project's own code is licensed under the MIT License (see [LICENSE](LICENSE
 
 - Project: https://github.com/microsoft/playwright
 - License: Apache-2.0
-- Used only to drive a real Chromium instance during automated tests over CDP.
-
-### @xmldom/xmldom 0.9.x
-
-- Project: https://github.com/xmldom/xmldom
-- License: MIT
-- Used only by Node unit tests as a DOMParser implementation for exercising the MPD parser.
+- Used only to drive a real Chromium instance in end-to-end user-path tests over CDP.
 
 ### MediaBunny package (node_modules)
 
