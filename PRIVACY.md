@@ -1,4 +1,4 @@
-# 隐私说明（Video Download Helper 1.0.3）
+# 隐私说明（Video Download Helper 1.0.4）
 
 生效日期：2026-12-15
 

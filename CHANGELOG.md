@@ -6,6 +6,14 @@
 
 _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
+## [1.0.4] - 2026-12-18
+
+### Fixed
+
+- **已保存任务的「打开文件」不再报 `User gesture required`**：`chrome.downloads.open()` 必须从保有用户激活的扩展页面调用；旧实现把请求转给 service worker 导致手势丢失。现在 popup 的点击处理直接调用并传入已完成的 downloadId。新增 E2E 在 popup 自身 JS realm 断言调用发生时光标/用户激活有效且 downloadId 正确。
+
+[1.0.4]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.4
+
 ## [1.0.3] - 2026-12-18
 
 ### Fixed
@@ -64,5 +72,5 @@ _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
 - HLS/DASH 成片整体驻留内存，长视频/4K 未保证；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
-[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.0.4...HEAD
 [1.0.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.0
