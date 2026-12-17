@@ -1,0 +1,219 @@
+# Video Download Helper 1.0.0（重做版）
+
+> 把网页里已经能播放的视频，变成真正属于你的本地文件。**纯本机、无服务器、无站点硬编码适配器。**
+
+这是对旧版 **Video Download Helper** 的彻底重写，不是对恢复出来的 `0.1.0` 片段的修补，也不是假装完整还原了 `0.2.10`。旧版依赖一台 NAS 解析服务，只在四个站点、悬停浮层和固定画质上工作；新版把发现问题、下载分片、解密、合并音视频和保存全部收回 Chrome 内完成。
+
+![HLS 画质选择弹窗](docs/screenshots/popup-quality-tray.png)
+
+## 从第一性原理看，问题是什么？
+
+**不是**「在 X 视频上画一个下载按钮」，也**不是**「为四个站点各写一套选择器」。
+
+真正的问题是：
+
+> 当用户已经在 Chrome 里能观看一段视频时，如何用最少的步骤、最少的信任成本，把『正在播放』变成『可保存、可播放、可找到的本地文件』；并且在做不到时，能够诚实、具体地说明原因。
+
+由此推出四条不可回避的事实，并直接决定设计：
+
+1. **画面可见 ≠ 文件可下载。** 播放器背后可能是完整 MP4，也可能是 HLS/DASH 清单、几百个分片、独立音轨甚至加密内容。要交付的是一个能播放的文件，而不只是一个 URL。
+2. **Chrome 是执行环境，也是边界。** DRM（Widevine、FairPlay 等）、付费墙、登录限制和专有签名不属于可越过的技术障碍；工具的价值在于把可保存的内容做到可靠，并对不可保存的内容说清楚。
+3. **浏览器会在任务完成前休眠后台。** 长任务不能挂在弹窗或一个易失的页面事件上；需要持久的任务记录、一个独立的本机执行环境，以及进度、取消、重试。
+4. **通用问题不应变成站点维护游戏。** 依赖远程服务器或为每个站点写适配器，会把隐私和可用性交给一个持续漂移的外部系统。观察浏览器真实加载的媒体请求、在本地按标准解析和合并，是更稳定的第一性方案。
+
+完整的问题定义、范围与非目标见 [PRODUCT.md](PRODUCT.md)。
+
+## 亮点
+
+- **三条本机保存路径**：完整直链文件；HLS 点播（MPEG-TS / fMP4、独立音轨、标准 AES-128）；单 Period 的点播 DASH（SegmentTemplate / Timeline / List / Base / 单文件）。
+- **不依赖服务器、NAS 或额外软件**：没有后端地址、没有 token、没有「解析服务」。视频清单、分片、密钥和合并都在本机处理。
+- **真实的画质选择**：先读取主清单/MPD，列出每个变体的分辨率、码率、编码与预计大小，再按所选变体下载。HLS 主清单与其视频/音频子清单会自动折叠，不重复展示。
+- **关闭弹窗后任务继续**：状态持久化在 `chrome.storage.local`；HLS/DASH 的下载与合并在 Manifest V3 offscreen 文档中完成，Chrome 下载阶段由 `chrome.downloads` 接管。
+- **可操作的失败**：blob-only、直播流、多 Period DASH、不支持编码、链接过期、磁盘/权限错误都有具体提示；任务可取消、重试、定位文件。
+- **低侵入界面**：只在有可读直链的足够大视频悬停时出现一个「保存视频」按钮；其余情况使用工具栏弹窗。不改播放器、不注入广告、不发送遥测。
+- **重新设计的完整界面**：可访问的 420×600 弹窗、长页设置中心、浅色/深色主题、键盘操作、空状态与错误状态。
+- **文件名安全与可控**：可配置下载子目录和文件名模板 `{title}` `{quality}` `{domain}` `{date}`；清除路径穿越、非法字符、Windows 设备名、双向控制字符；`{quality}` 会写回实际选中的画质。
+
+## 界面预览
+
+| 直链弹窗（浅色） | 下载记录 | 直链悬浮按钮 |
+| --- | --- | --- |
+| ![直链弹窗](docs/screenshots/popup-media-light.png) | ![下载记录](docs/screenshots/popup-jobs-light.png) | ![悬浮按钮](docs/screenshots/overlay-hover.png) |
+
+| 深色弹窗 | blob-only 边界提示 | HLS 多画质 |
+| --- | --- | --- |
+| ![深色弹窗](docs/screenshots/popup-media-dark.png) | ![blob 边界](docs/screenshots/popup-blob-boundary.png) | ![画质选择](docs/screenshots/popup-quality-tray.png) |
+
+设置中心（支持完整暗色主题）：
+
+![设置中心浅色](docs/screenshots/options-light.png)
+
+更多截图见 [docs/screenshots](docs/screenshots/)。
+
+## 安装（开发者模式）
+
+**开箱即用的目录是 [`extension/`](extension/)**，已包含所需运行时（本地打包的 MediaBunny 1.66.7），加载前不需要 npm install。
+
+1. 打开 Chrome，进入 `chrome://extensions/`。
+2. 打开右上角 **开发者模式**。
+3. 点击 **加载已解压的扩展程序**，选择本仓库的 `extension/` 目录（或解压 [`dist/video-download-helper-1.0.0-chrome.zip`](dist/video-download-helper-1.0.0-chrome.zip) 后的目录）。
+4. 建议把扩展固定到工具栏；**刷新安装前已经打开的网页**，让内容脚本与媒体检测开始工作。
+
+最低 Chrome 版本 **116**（offscreen、storage.session 与 MV3 的要求）。在 Chrome for Testing 159 / Linux 环境完成全部自动化验证。
+
+> 正式版 Chrome 从 137 起逐步移除、并在 142+ 停用了 `--load-extension` 命令行侧载；这不会影响上面的开发者模式手动安装。命令行自动加载只用于 Chromium / Chrome for Testing。2026-12-17 另在 **Windows 上的 Chrome for Testing 159.0.8154.6** 独立测试配置中加载真实 `unpacked` 扩展并完成验收，结果见 [TEST_REPORT.md](TEST_REPORT.md) §3.4。
+
+## 使用方式
+
+### 1. 悬浮按钮：最快保存直链
+
+打开有直接 MP4/WebM 等来源的视频页面，把鼠标移到足够大的视频上，右上角出现「保存视频」。点击后任务进入后台，浏览器会保存到下载目录。若视频只暴露 `blob:`，不会有悬浮按钮；请打开工具栏弹窗查看扩展检测到了什么。
+
+### 2. 工具栏弹窗：看清单、选画质、追进度
+
+- 点击扩展图标：列出当前标签页的可用媒体卡片，包括标题、封面、类型、清晰度、时长、大小。
+- 直链点击「保存视频」；HLS/DASH 可先点「选择画质」查看变体和预估大小，再保存具体变体。
+- 点「下载最佳画质 / 下载最小画质」按设置直接下载。
+- 「下载记录」显示队列/读取/处理/保存进度，支持取消、重试、打开文件、在文件夹显示、移除记录和清除已完成记录。
+- 卡片右上角的复制按钮复制源地址，× 仅从当前页面隐藏该候选（刷新后恢复）。
+
+### 3. 设置中心
+
+弹窗右上角齿轮打开设置，支持：
+
+- 下载子目录（相对于 Chrome 下载目录，最多三层）；
+- 文件名模板与实时预览、可点击插入变量；
+- 是否显示悬浮按钮；
+- 每次保存前是否询问位置（Chrome「另存为」）；
+- 悬浮按钮/默认下载选择「最佳画质」或「最小画质」；
+- 清除扩展内已完成/失败记录（不会删除磁盘文件）。
+
+## 能力边界（诚实清单）
+
+| 场景 | 状态 | 说明 |
+| --- | --- | --- |
+| 完整 MP4 / WebM / MOV / M4A 等直接文件 | ✅ 支持并实测 | 交给 Chrome 原生下载；保留页面标题与推荐文件名 |
+| HLS 点播：MPEG-TS、多画质主清单 | ✅ 支持并实测 | 抽取所选变体；不下载未选画质的后续分片 |
+| HLS 独立音频组（EXT-X-MEDIA / AUDIO） | ✅ 支持并实测 | 折叠主清单+子清单，自动配对并合并音轨 |
+| HLS 标准 AES-128 加密（公开密钥） | ✅ 支持并实测 | 本机取密钥并解密；不会绕过 DRM |
+| HLS fMP4 分片 | ☑ 设计支持 | 由 MediaBunny HLS 读取器处理；自动化夹具目前覆盖 TS 分片 |
+| DASH 单 Period 点播：SegmentTemplate（Number/Timeline）、SegmentList、SegmentBase/单文件、多 BaseURL | ✅ 支持并实测（模板/时间线完整流程；其余解析有单测） | 解析 MPD、下载 fMP4 分片，本机合并视频与音频为 MP4 |
+| 真实公开的复杂 HLS/DASH 清单 | ✅ 探测实测 | Mux 5 档 HLS、Akamai 10 档 DASH 均可正确读取元数据；Mux 点播完成真实下载与合并 |
+| 直播 HLS/DASH | ❌ 不支持 | 明确提示「这是直播流」，不启动任务 |
+| 多 Period DASH（广告/拼接） | ❌ 暂不支持 | 明确提示；单 Period 才可保证完整成片 |
+| DRM（Widevine、FairPlay、PlayReady 等） | ❌ 不绕过 | 没有可用密钥时无法、也不应保存 |
+| 只有 `blob:` 且无公开清单/密钥的视频 | ❌ 不猜测 | 不虚构下载链接；弹窗说明检测到 blob 视频但读不到可保存的流 |
+| YouTube 等使用专有签名/反爬的站点 | ❌ 不支持 | 主动过滤 `googlevideo.com` 直链，不假装成功 |
+| 要求页面上下文、Referer、登录态、短期签名的站点 | ⚠️ 视情况 | 有些公开链接可直接工作；站点绑定引用/会话时可能读取失败，会提示重试或链接过期 |
+| 超长 HLS/DASH | ⚠️ 受内存限制 | 当前在内存中组装并生成 Blob 后交给 Chrome；建议先用小片段验证，超长内容暂不保证 |
+| 位于 closed shadow root 或仅 blob MSE 的播放器 | ⚠️ 依赖网络嗅探 | 有公开清单即可在弹窗出现；否则按 blob 边界说明处理 |
+| 字幕、纯音频播放器特有的 `<audio>` DOM、裁剪/转码编辑 | ❌ 不在范围 | 产品聚焦视频保存，不提供后期编辑 |
+
+## 隐私与权限
+
+没有账号、没有分析后端、没有遥测，也不会上传 URL 或视频标题。扩展处理与存储都发生在当前 Chrome 配置内。
+
+| 权限 | 用途 |
+| --- | --- |
+| `webRequest` | 只读观察媒体请求以发现直链/HLS/DASH；**不拦截、不修改**流量 |
+| `downloads` | 把完成的文件写入 Chrome 下载目录 |
+| `offscreen` | 在无界面的扩展页面中运行本机 HLS/DASH 下载合并引擎 |
+| `storage` | 本机保存设置、临时检测结果和任务记录 |
+| `http://*/*` `https://*/*` | 在任意站点发现媒体、读取清单/分片、读取页面视频元数据。这是通用检测而非站点白名单的代价 |
+
+详见 [PRIVACY.md](PRIVACY.md)。
+
+## 测试与验证
+
+当前仓库的自动化结果（2026-12-15 初测，2026-12-17 复审重跑；Chromium 159）：
+
+- **单元测试 16/16**：文件名/模板/设置规范化、媒体分类、画质排序、格式化、MPD 各种模板/时间线/BaseURL/范围解析。
+- **真实扩展端到端 13/13**：直链悬浮按钮与弹窗下载、HLS 两档画质选择/默认最佳、HLS 独立音轨、AES-128、DASH 分离音视频合并、blob 边界、空状态、设置持久化、取消/重试、历史清理；所有视频产物经 **ffprobe** 验证为 H.264 + AAC 可播放文件；全程 0 个未捕获扩展页面异常。
+- **真实 Chrome 保存位置检查**：绕过测试框架的下载拦截，确认文件实际写入 `Downloads/Video Download Helper/山野与落日 · 第一集.mp4`。
+- **Windows 真实安装后冒烟（额外、不计入 13 条）**：在独立 Windows Chrome for Testing 159 配置中加载扩展，`chrome://extensions` 状态为 ENABLED / UNPACKED，0 个 manifest/runtime 错误；通过真实 popup 页面与悬浮按钮完成直链、HLS 180p、DASH 分离轨保存，三个落盘文件均由 ffprobe 验证为 H.264 + AAC。`npm run test:installed` 可对已启动、已装扩展的 Chrome 复跑（环境变量见脚本头注释）。
+- **真实网络探测（非确定性、不计入 13 条）**：Mux 5 档 HLS 主清单（最高 1080p，634.6 s）与 Akamai 10 档 DASH（最高 2160p，634.6 s）均正确读取；从 Mux `test_001` 公开测试流下载最低档 416×234、510 s，得到 9,184,931 字节的 H.264 + AAC MP4。
+
+详细命令、逐条证据与限制见 [TEST_REPORT.md](TEST_REPORT.md)。
+
+### 重新运行测试
+
+```bash
+npm install                 # devDependencies: playwright-core, @xmldom/xmldom, mediabunny
+npm test                    # 16 个 Node 单元测试
+npm run test:e2e            # 真实 Chromium：13 条扩展端到端 + 真实保存路径检查（约 20–30 秒）
+npm run test:all            # 单元 + 端到端
+npm run build               # 校验并生成 dist/ 的 Chrome 扩展包与源码包
+```
+
+端到端测试会自动探测常见 Playwright 缓存里的 Chromium；也可以指定：
+
+```bash
+CHROMIUM_PATH=/path/to/chrome npm run test:e2e
+```
+
+测试需要一个可用的 `ffprobe`（用于独立验证输出文件，不是扩展运行依赖）。测试服务器只监听 `127.0.0.1` 随机端口；视频夹具全部由 ffmpeg 在本地生成。
+
+测试在 WSL 的无显示环境使用真实 `--headless=new` Chrome 经 CDP 驱动。没有使用外部用户浏览器或任何用户 Chrome 配置。
+
+安装后冒烟脚本 `tests/e2e/installed-chrome-smoke.mjs` 不经过 Playwright（避免其下载拦截改写文件名），只通过原始 CDP 驱动一个已经装了扩展的可见 Chrome。示例：
+
+```bash
+VDH_CDP=http://127.0.0.1:9336 \
+VDH_DOWNLOAD_DIR_WSL=/path/to/test-only-downloads \
+npm run test:installed
+```
+
+脚本只清理显式传入的测试下载目录，不会碰默认用户目录。它要求该 Chrome 以远程调试端口启动、扩展已加载，并允许访问 localhost 测试夹具页。
+
+## 项目结构
+
+```text
+extension/                    可直接加载的 Chrome 扩展
+  manifest.json               Manifest V3（Chrome ≥ 116）
+  icons/                      16/32/48/128 图标
+  vendor/                     本地打包的 MediaBunny 1.66.7 + 许可
+  src/
+    background/
+      service-worker.js       消息路由、下载生命周期、取消/重试、角标
+      tab-registry.js         webRequest 嗅探、候选合并、HLS 主清单探测
+      engine-bridge.js        创建/复用 offscreen 并通信
+      job-store.js            持久化任务存储与公开视图
+    content/content.js        页面视频扫描、JSON-LD/OG 元数据、悬浮保存按钮
+    offscreen/engine.js       HLS/DASH 本机下载合并引擎（MediaBunny + 自研 MPD 读取）
+    popup/                    420×600 主界面（HTML/CSS/JS）
+    options/                  设置中心
+    shared/                   媒体分类、命名、设置、MPD、格式化纯函数
+tests/
+  unit/                       16 个纯 Node 单测
+  e2e/                        真实 Chrome 端到端、CDP 文件名检查、服务器、夹具
+  fixtures/                   本地测试页面与 ffmpeg 生成的公开测试媒体
+docs/                         产品/架构/测试/截图
+scripts/                      图标生成、构建与打包
+PRODUCT.md ARCHITECTURE.md TEST_REPORT.md PRIVACY.md
+```
+
+## 与旧恢复稿的关系
+
+旧的恢复稿来自 Codex 日志中的 `0.1.0` 快照，它保留了当时的 `service-worker.js`、四个站点适配器、options 页面和协议测试，但缺失初版若干文件与全部 `0.2.x` 能力文件。新版没有把那些零散片段混进来：
+
+- 不再要求 NAS 解析服务、token、`/v1/resolve`、`/v1/tasks`；
+- 不再用站点硬编码决定能下什么；
+- 不再把选项页当作 popup；
+- 不再只支持「最佳/固定」单一策略或把 HLS 当直链；
+- 不宣称恢复了未知的 `0.2.10` 源码。
+
+旧恢复稿仍保留在相邻目录，供对照。新版本是独立的 1.0.0 实现。
+
+## 已知限制与后续方向
+
+- **内存模型**：长视频（尤其 HLS/DASH）会在内存中拼装然后产生 Blob。后续可研究流式落盘（File System Access / OPFS + 原生伴侣），把上限从内存解放出来。
+- **超长视频与异常恢复**：自测视频仅数秒到 510 秒；尚未证明几分钟的 4K 视频、低内存机器、浏览器进程崩溃后的恢复。当前是“本机、对标准点播有效”的 1.0，不是生产级下载器。
+- **真实站点泛化**：没有真实登录站点/反盗链/复杂播放器的回归样本；不同 CDN 的 Referer、短期签名、非 H.264/AAC 编码、多语言音轨都可能失败或选错音轨。
+- **检测开销**：内容脚本每 2 秒与 DOM 变更后扫描整页 `<video>`。对 X 等高频变动页面尚未做真实性能剖析，可能带来可感知开销。
+- **受保护站点**：不绕过 DRM/登录墙/专有签名；如果某站点依赖页面上下文、Referer 或签名，优先考虑正规公开 API 或官方导出，而不是增强对抗。
+- **HLS/DASH 边角**：直播、多 Period、SAMPLE-AES 等未开放密钥的 DRM 场景不支持；HLS fMP4 与更多音轨/语言选择有库支持但测试夹具覆盖仍可继续扩展。
+- **Chrome 平台**：依赖 `offscreen`、`chrome.downloads` 与 MV3；未为 Firefox/Safari 构建。
+
+## 许可
+
+项目代码采用 [MIT License](LICENSE)。随扩展分发的 MediaBunny 采用 MPL-2.0，许可见 [`extension/vendor/MEDIABUNNY-LICENSE.txt`](extension/vendor/MEDIABUNNY-LICENSE.txt)；更多第三方说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

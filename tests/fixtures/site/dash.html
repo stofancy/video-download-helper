@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DASH 音视频分离示例</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/site.css">
+</head><body>
+<nav class="nav"><strong>VDH · 本地验证站</strong><a href="/direct.html">直链</a><a href="/hls.html">HLS</a><a href="/dash.html">DASH</a><a href="/blob.html">仅 blob</a><a href="/empty.html">无视频</a><span>仅供扩展自动化测试</span></nav>
+<main>
+<p class="eyebrow">DASH / 分离轨</p><h1>视频一条流，音频另一条流</h1><p class="lead">这份 DASH 点播清单把 640×360 的视频轨和 AAC 音频轨分开存放。扩展会读取 SegmentTemplate 与 SegmentTimeline，下载所有分片后在本机合并成带声音的 MP4。</p>
+<meta property="og:title" content="DASH 分离轨示例 · 夏夜列车"><meta property="og:image" content="/media/poster.svg"><script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject","name":"DASH 分离轨示例 · 夏夜列车","thumbnailUrl":"/media/poster.svg","duration":"PT3S","width":640,"height":360}</script><div class="stage"><div class="player"><img class="poster-card" src="/media/poster.svg" alt="测试视频封面" width="1280" height="720"></div><aside class="info"><span class="badge">DASH · fMP4 · H.264 + AAC</span><h2>两条轨，一个文件</h2><p>扩展会解析 MPD 中的 SegmentTemplate，合并 init 与媒体分片；再把两条轨重新封装到一个标准 MP4 中。</p><div class="facts"><div class="fact"><span>视频</span><b>640 × 360 · H.264</b></div><div class="fact"><span>音频</span><b>AAC · 48 kHz</b></div><div class="fact"><span>访问</span><b>模板 + 时间线</b></div></div><pre id="manifest-preview">正在加载 manifest.mpd …</pre></aside></div>
+</main>
+<script>const preview=document.getElementById('manifest-preview');
+fetch('/media/dash/manifest.mpd',{cache:'no-store'}).then(r=>r.text()).then(text=>{preview.textContent=text; document.documentElement.dataset.fixtureReady='dash';}).catch(e=>{preview.textContent=String(e);});</script>
+</body></html>

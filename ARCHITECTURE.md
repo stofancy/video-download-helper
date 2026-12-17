@@ -1,0 +1,189 @@
+# 架构说明（1.0.0）
+
+## 1. 总览
+
+```text
+┌──────────────────────────── 网页标签页（任意 http/https） ────────────────────────────┐
+│  <video> / <source>                                                                    │
+│  content.js（隔离世界）── 扫描 DOM / JSON-LD / OG → 页面元数据、标题、封面、直链候选     │
+│  └─ 对每个有 HTTP 直链的大视频，在 open shadow root 中挂一个低侵入悬浮「保存视频」按钮     │
+│  title / url / 视频播放器                                                              │
+└───────────────┬───────────────────────────────────────────────▲──────────────────────────┘
+                │ runtime 消息：快照 / 快速下载                  │ 只读网络请求                      │
+                ▼                                               │                                   │
+┌────────────────────────────────── MV3 Service Worker ──────────────────────────────────┐
+│  webRequest（只读 onBeforeRequest / onHeadersReceived）→ tab-registry                    │
+│    · 分类直链 / HLS / DASH · 过滤分片 · 去重 · HLS 主/子清单探测 · 候选合并排序          │
+│  job-store：chrome.storage.local 中的任务记录（状态、进度、文件名、错误、重试信息）         │
+│  service-worker：消息路由 · 下载生命周期 · 取消/重试 · 下载事件同步 · 角标                │
+│  engine-bridge：管理 offscreen 生命周期、启动握手、RPC 重试                             │
+└─────────────┬───────────────────────────────────────────┬────────────────────────────────┘
+              │ chrome.runtime 消息（engine.*）             │ chrome.downloads.download       │
+              ▼                                           ▼                                 │
+┌────────────────────── Offscreen 文档（无 UI） ─────────────────────┐   Chrome 下载管理器      │
+│  engine.js                                                        │   默认下载目录 / 子目录    │
+│   HLS：MediaBunny Input(HLS) → 选变体 + 配对音轨 → Conversion → MP4 │   └─ 下载进度/完成/中断    │
+│   DASH：自研 mpd.js → 并发取 init/分片 → Blob → composable          │                           │
+│         Conversion(视频) + Conversion(音频) → Output(MP4)          │                           │
+│   生成 Blob URL，回传 service-worker 交给 chrome.downloads          │                           │
+└───────────────────────────────────────────────────────────────────┘                           │
+                                                                                               │
+┌─────────────── 扩展页面（受 CSP script-src 'self' 保护，无内联脚本/无远程代码） ───────────────┘
+│  popup（420×600）：此页视频 / 选择画质 / 下载记录 / 取消 / 重试 / 定位                    │
+│  options（整页）：目录、文件名模板预览、按钮开关、画质偏好、边界与权限说明、清理记录        │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+## 2. 组件与职责
+
+| 文件 | 职责 |
+| --- | --- |
+| [`extension/manifest.json`](extension/manifest.json) | MV3、权限、action popup、options、全站 content script（all_frames）、图标 |
+| [`extension/src/shared/media.js`](extension/src/shared/media.js) | 纯函数：URL 分类、扩展名选择、变体排序/默认选择、类别标签 |
+| [`extension/src/shared/naming.js`](extension/src/shared/naming.js) | 文件名/目录清洗、模板展开、Content-Disposition 解析、MIME 扩展名 |
+| [`extension/src/shared/settings.js`](extension/src/shared/settings.js) | 设置规范化（白名单字段、边界、默认值） |
+| [`extension/src/shared/mpd.js`](extension/src/shared/mpd.js) | MPD 解析：BaseURL 层级、SegmentTemplate（Number/Timeline）、SegmentList、SegmentBase、ISO 时长/帧率/字节范围、时间线 r=-1 |
+| [`extension/src/shared/format.js`](extension/src/shared/format.js) | 时长/字节/码率/预计大小/本地时间格式化 |
+| [`extension/src/content/content.js`](extension/src/content/content.js) | 扫描 `<video>`；提取标题/封面/时长/分辨率/源；向 background 发送快照；注入悬浮按钮与 toast；监听设置变化；不修改播放器 |
+| [`extension/src/background/tab-registry.js`](extension/src/background/tab-registry.js) | 每 tab 的临时检测状态（`storage.session` + 内存）；webRequest 只读监听；MIME/Content-Length/Content-Disposition 升级；HLS 主清单探测；DOM 帧合并；候选去重/排序/隐藏 |
+| [`extension/src/background/engine-bridge.js`](extension/src/background/engine-bridge.js) | `chrome.offscreen` 创建/复用、ping 握手（30×100ms）、RPC 重试、空闲关闭守卫 |
+| [`extension/src/background/job-store.js`](extension/src/background/job-store.js) | 任务持久化（`vdh.jobs.v1`）、去噪/规范化、30 天 & 80 条保留、公开字段脱敏 |
+| [`extension/src/background/service-worker.js`](extension/src/background/service-worker.js) | 所有 UI/内容消息入口、下载编排、`chrome.downloads` 事件同步、取消/重试/清除、offscreen 完成事件、下载质量文件名修正、启动恢复 |
+| [`extension/src/offscreen/engine.js`](extension/src/offscreen/engine.js) | 顺序队列；HLS inspect/convert；DASH inspect/convert；Blob URL 生命周期；取消；错误归一化；进度节流 |
+| [`extension/src/popup/`](extension/src/popup/) | 弹窗页面/样式/控制器；纯 DOM 安全渲染（用户数据只用 `textContent`）；事件委托；Job 渲染与焦点/滚动保持 |
+| [`extension/src/options/`](extension/src/options/) | 设置页面/样式/控制器；预览/变量插入/保存/恢复默认/清理历史 |
+| [`extension/vendor/mediabunny.mjs`](extension/vendor/mediabunny.mjs) | 本地打包的 MediaBunny 1.66.7 浏览器 bundle（未改动） |
+
+## 3. 媒体发现流程
+
+### 3.1 网络观察（`tab-registry.js`）
+
+监听器过滤 `http://*/*`、`https://*/*`，类型 `media`、`xmlhttprequest`、`object`、`other`、`main_frame`：
+
+1. **主框架导航**：清空该 tab 的 tab 状态（候选、inspect 缓存、HLS 信息、隐藏集合），若导航 URL 自身是媒体文件则直接作为候选。
+2. **`onBeforeRequest`**：
+   - MIME/扩展 `.m3u8`、`.mpd` 直接分类为 HLS/DASH（无论请求类型）；
+   - 扩展在直链集合且资源类型为 `media`/`object`/`dom`/`main_frame` 时分类为 direct；
+   - XHR/other 的 `.mp4` 等不直接收为直链（避免 MSE 分片误报）；
+   - 对可嗅探请求记入有界的 `sniffPending`（requestId → 信息），把 `media`/`object` 的无扩展 URL 保留给响应头阶段。
+3. **`onHeadersReceived`**：读取 `content-type`、`content-length`、`content-range`（Range 请求用总长度）、`content-disposition`；若扩展名/原分类为空但 MIME 是 HLS/DASH 或 `video/*` 媒体请求，则升级为对应类型并写入候选。
+4. **请求完成/失败**：清理 `sniffPending`，避免增长。
+5. **去重**：按 URL 合并；记录 `firstSeen`、`lastSeen`、`mimeType`、`size`、`fileName`、`frameId`；每 tab 最多 48 个网络候选，超出淘汰最早；用户点 × 的 URL 进入 `dismissed`（刷新/导航后清除）。
+
+**分类原则**：对网络直接文件，Direct 只来自完整文件请求，而不是任意 XHR 片段。`googlevideo.com` 主动过滤，不制造 YouTube 可用的假象。
+
+### 3.2 HLS 主/子清单折叠
+
+当任何 HLS 候选出现时，background 异步 `fetch` 该清单（带凭据、`cache:no-store`、4.5 秒超时），只做轻量文本分析：
+
+- 有 `#EXT-X-STREAM-INF` 或 `#EXT-X-MEDIA` → 标记 master，并解析紧接着的 URI 行与 `URI="…"`；
+- 解析出的绝对 URL 存入 `hlsInfo[url].refs`；失败也缓存标记避免重复抓；最多 64 条；
+- `getMergedCandidates` 构造 `childUrls` 集合：如果候选 B 被另一个主清单 A 引用，B 不再展示；主清单保留。
+
+真实播放器（如 hls.js）会拉取主清单、各个子清单和独立音频清单；折叠后用户只看到一个有意义的入口，并在引擎 inspect 时得到完整画质。
+
+### 3.3 DOM/页面元数据（`content.js`）
+
+- 扫描 `document.querySelectorAll('video')`（为性能不遍历全部元素的 shadow root）；
+- 每个 `<video>` 收集当前 `currentSrc` 与 `<source>` 的 HTTP(S) 地址、MIME、时长、宽高、封面；`blob:` 不产生候选；
+- 页面元数据源：JSON-LD `VideoObject`/`Movie`、OG/Twitter 标签、`document.title`；标题按站点上下文增强（X tweet 文本、YouTube/Bilibili 标题、figure/figcaption）；
+- 以快照哈希去重发送 `content.mediaSnapshot`；监听媒体事件、DOM 变更、定时 2 秒扫描与 popstate；主框架/子框架各自发送，registry 按 `frameId` 存储（最多 10 分钟过期），每帧最多 24 条；
+- 检测到仅 blob/无 HTTP 源的视频 → `opaqueCount`，弹窗据此提示边界；
+- 悬浮按钮创建在独立 host 的 open shadow root 内（页面 CSS 不泄漏），固定定位到视频矩形；仅当视频可见、≥140×80 且存在 HTTP 直链时显示；悬停/聚焦显示，280ms 延迟隐藏（指针/焦点移入按钮时保持）；点击阻止冒泡，向 background 提交 `content.quickDownload`；
+- 快捷键与设置：`storage.onChanged` 即时开关悬浮按钮；不暂停、不替换视频元素。
+
+### 3.4 候选合并（`getMergedCandidates`）
+
+- 读取并 `syncTabUrl`：如果 tab URL 与状态 pageUrl 不同（忽略 hash），清空旧状态；
+- DOM 帧按 frameId 升序；同 URL 的 DOM 项与网络项合并：优先当前播放项，保留网络的大小/文件名/MIME；
+- 仅网络发现的 HLS/DASH/直接文件，用页面元数据/文件名为标题、封面、时长等；
+- 去掉被主 HLS 清单引用的子清单、被隐藏的项；
+- 排序：当前播放直链 → DOM+网络命中 → DOM 项 → HLS → DASH → 其他网络直链。
+
+## 4. 保存流程与状态机
+
+### 4.1 直接文件
+
+```text
+download.start → 创建 job (queued) → chrome.downloads.download({filename, saveAs, conflictAction:'uniquify'})
+  → onChanged/search 同步 bytesReceived/totalBytes/state → completed / failed / canceled
+```
+
+- 文件实际由 Chrome 下载管理器写入；后台只负责状态。
+- `saveAs` 来自任务创建时设置；文件名在创建时由模板、清洗后的标题、域名、日期、画质生成。
+
+### 4.2 HLS/DASH 任务
+
+```text
+download.start → 创建 job (queued/preparing) → engine.start（立即 accepted）
+  → offscreen 队列（串行）
+      HLS: inspect/select→ Input(HLS) → getTracks → 选择 video/audio → Conversion(tracks:'all') → execute → Blob → blobURL
+      DASH: fetch MPD → parseMpd → 选视频/音频 Representation → 并发下载 init+segments → Blob →
+            Input(videoBlob) + Input(audioBlob) → composable Conversions → Output.start → execute → finalize → BufferTarget → Blob → blobURL
+  → engine.progress（约 8%/120ms 节流） → job 状态 preparing/downloading/processing
+  → engine.completed { blobUrl, byteLength, quality } → job 记录 blobUrl、真实画质文件名、状态 saving
+  → chrome.downloads.download({url: blobUrl, filename}) → onChanged → completed/failed/canceled → engine.release
+```
+
+**为什么在 `engine.completed` 才写回 `{quality}`**：用户点击「下载最佳/最小」时，引擎才根据清单决定实际分辨率。任务先用临时 quality 占位创建，但 Chrome 下载开始前会用返回的 `quality.height` 重算文件名并更新 `source.variantId/variantLabel`。用户显式选变体时创建时已带上实际高度，幂等。
+
+**HLS 轨选择要点**：MediaBunny 对 HLS 输入默认 `tracks: 'primary'`；为了允许任意变体，`Conversion.init` 显式传 `tracks: 'all'`，再用 `track.number` 匹配所选视频轨与 `chosen.getPrimaryPairableAudioTrack()` 得到的配对音轨。未选的轨道返回 `{discard:true}`。这是自动化测试中发现并修复的真实缺陷。
+
+**DASH 两路流合并要点**：先分别下载 Representation 的 init 与媒体分片组成 Blob，再用 `Input(BlobSource)` 读取。Output 处于 pending 时同时 `Conversion.init(..., {composable:true, video/audio})`，然后 `output.start()`，并行执行两个 conversion，最后 `output.finalize()`。这会重新封装为普通 MP4（不是分片 MP4 拼接），并保持音画轨道。
+
+**Blob URL 交接**：offscreen 与 service worker 同属扩展源；`engine.completed` 回传 `blob:chrome-extension://…` URL，service worker 用 `chrome.downloads.download` 可以访问。offscreen 保留 Blob 15 分钟作为兜底，下载结束/失败/取消时 background 调 `engine.release(jobId)` 显式 `revokeObjectURL`。空闲关闭前 `engine.state` 检查 active/queued/blobs，三者皆空才关。
+
+### 4.3 任务状态
+
+| 状态 | 含义 | 终态 |
+| --- | --- | --- |
+| `queued` | 已创建、准备调度 | 否 |
+| `preparing` | 启动/读取清单/分配 offscreen | 否 |
+| `downloading` | 直链 Chrome 下载中，或 DASH 分片下载/ HLS offscreen 读流 | 否 |
+| `processing` | 正在本机合并/转封装 | 否 |
+| `saving` | 成片 Blob 交给 Chrome 写入 | 否 |
+| `completed` | Chrome 下载完成（含 savedPath、fileSize） | 是 |
+| `failed` | 带 `error.code/message`，可重试 | 是 |
+| `canceled` | 用户取消，可重试 | 是 |
+
+**持久化**：`chrome.storage.local` 键 `vdh.jobs.v1`；每次变更 70ms 合并写入，关键节点 `flushJobStore()`；最多 80 条，终态保留 30 天。重启 service worker 时 `initJobStore` 读取；`reconcileJobsOnStartup` 对无 downloadId 且不在 offscreen active/queued 中的任务标记 `INTERRUPTED`；有 downloadId 的任务通过 `chrome.downloads.search` 重新同步。
+
+**取消**：直接文件调用 `chrome.downloads.cancel` 并同步；流任务设 `cancelRequested`，若引擎已接管则 `engine.cancel` → AbortController/`input.dispose`/`conversion.cancel` → engine.canceled；未接管则直接取消。3.5 秒兜底防止事件丢失。
+
+**重试**：终态任务用原 URL/kind/variantId/variantLabel/preference 在*当前*设置下创建新 job；旧记录保留供历史对照/移除。
+
+### 4.4 启动恢复与 offscreen 生命周期
+
+- `engine-bridge.ensureOffscreen()`：先查 `chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT'],documentUrls:[…]})`；所有操作前 `engineRequest` 做有界重试；
+- **握手发现**：刚调用 `createDocument` 后脚本可能尚未注册 listener；`pingOffscreen` 以 100ms 间隔最多等 3 秒，否则报 `OFFSCREEN_NOT_READY`；修复了首次 inspect 报 `Could not establish connection` 的竞态；
+- 运行中 `keepEngineAlive` 取消待关闭计时；检查/完成后 `scheduleEngineClose` 在 1.6–1.8 秒后调用 `closeOffscreenIfIdle`；若仍有 inspect、活跃流任务或保留 Blob 则不关；每个任务终态/错误/取消都重新调度；
+- 模块与 listner 在顶层同步注册，消息 handler 与下载事件均先 `await ready`。
+
+## 5. 错误与安全
+
+### 5.1 错误归一化
+
+- 引擎内部抛 `EngineError(code, message)`；`publicError` 映射为中文用户文案，不泄露堆栈；
+- 主要代码：`LIVE_UNSUPPORTED`、`DASH_MULTI_PERIOD`、`DASH_INVALID`、`HLS_NO_VIDEO`、`DASH_NO_VIDEO`、`DASH_NO_AUDIO`、`VARIANT_GONE`、`MANIFEST_HTTP`、`PART_HTTP`、`NETWORK_ERROR`、`UNSUPPORTED_FORMAT`、`EMPTY_OUTPUT`、`EMPTY_PART`、`INVALID_URL`、`CANCELED`、`DRM_PROTECTED`；
+- Chrome 下载中断码映射：`FILE_NO_SPACE`、`FILE_ACCESS_DENIED`、`FILE_NAME_TOO_LONG`、`NETWORK_*`、`SERVER_FORBIDDEN`、`USER_CANCELED` 等；
+- `engine.failed` 可携带 `debug` 栈文本，service worker 仅 `console.error` 供调试，不进入 UI/不持久化到用户可见错误；
+- 失败任务保留 `error.code` 供弹窗显示，便于用户知道下一步。
+
+### 5.2 安全设计
+
+- **CSP**：所有扩展页面无内联脚本/事件处理器、无 eval、无 remote script；MediaBunny 从本地 `vendor/` 导入；
+- **DOM XSS**：动态文本全部 `textContent`，属性（`src`、`title`、`data-*`）通过 DOM API 或静态白名单设置；不使用不可信字符串拼 innerHTML（`icon()` 只使用代码内常量）；页面标题在文件名、弹窗、卡片中始终作为纯文本；
+- **URL 限制**：registry 与引擎只接受 `http:`/`https:`；blob/data/javascript 不成为候选/任务；`engine.completed` 回传的 `blobUrl` 必须 `blob:chrome-extension://` 前缀；
+- **路径安全**：模板/标题/目录都算不可信输入；`sanitizeFilename` NFKC、去除非法字符/控制字符/双向控制字符、首尾点空格、Windows 保留设备名加 `_`、长度限制；目录拆分过滤 `.` `..`，最多三层；Chrome `conflictAction:'uniquify'` 防覆盖；
+- **隐私**：无遥测/无后端/无账号；tab 检测缓存放 `storage.session` 且 tab 移除时清理；`storage.local` 只有 settings/jobs；不读取 cookies API、不注入页面脚本；
+- **最小权限**：`downloads`、`storage`、`offscreen`、`webRequest` + http/https host。没有 `cookies`、`history`、`scripting`、`management` 等。
+- **资源上限**：网络候选 48/tab、DOM 媒体 24/帧、隐藏集合 200、pending sniff 400、HLS info 64、DASH 分片 100,000 防护、时间线条目 20,000、并发分片 4、Blob TTL 15 分钟、任务 80 条。
+
+### 5.3 已知可靠性边界
+
+- offscreen 内兜底定时器 15 分钟可能短于超大文件保存/内存压力，实际以 `engine.release` 早释放；
+- 全部媒体字节在内存，超大文件受标签内存限制；
+- Chrome 的下载文件名/目录由 `chrome.downloads.download` 遵循平台规则；已被自动化用真实 Chrome 验证默认路径 `Downloads/Video Download Helper/山野与落日 · 第一集.mp4`；
+- 某些站点对 media 请求返回 `Content-Type: application/octet-stream` 且无扩展名，这种直接文件不会被识别；有清单的 HLS/DASH 不受影响；
+- 多 Period DASH 识别后直接报错，不做不完整首段输出；直播清单同理，避免给用户「看似成功但只有前几秒」的文件；
+- 未对每个站点的登录态/Referer 组合做保证：这类限制会以网络错误/HTTP 错误显示。

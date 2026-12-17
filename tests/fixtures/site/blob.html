@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>仅 blob 视频边界示例</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/site.css">
+</head><body>
+<nav class="nav"><strong>VDH · 本地验证站</strong><a href="/direct.html">直链</a><a href="/hls.html">HLS</a><a href="/dash.html">DASH</a><a href="/blob.html">仅 blob</a><a href="/empty.html">无视频</a><span>仅供扩展自动化测试</span></nav>
+<main>
+<p class="eyebrow">EDGE CASE / 受保护的播放方式</p><h1>看得见，但读不到清单</h1><p class="lead">这个页面先通过脚本下载完整 MP4，再把它包装成 blob: 地址交给 video。播放器对扩展只暴露一个 blob:，没有任何 HLS/DASH 清单可读——这是必须诚实告诉用户的边界。</p>
+<div class="stage"><div class="player"><video id="blob-video" controls preload="metadata" poster="/media/poster.svg"></video></div><aside class="info"><span class="badge">仅 blob: · 无可读清单</span><h2>扩展应该怎么表现？</h2><p>它不应悄悄失败，也不能用页面 DOM 猜一个不存在的下载地址。工具栏弹窗应明确提示检测到了 blob 视频但无法读取可保存的流。</p><div class="facts"><div class="fact"><span>直链候选</span><b>不应显示</b></div><div class="fact"><span>提示</span><b>blob: 视频 · 无法读取清单</b></div><div class="fact"><span>悬浮按钮</span><b>不显示</b></div></div></aside></div>
+</main>
+<script>const v=document.getElementById('blob-video');
+fetch('/media/sample.mp4',{cache:'no-store'}).then(r=>r.blob()).then(b=>{ v.src=URL.createObjectURL(b); document.documentElement.dataset.fixtureReady='blob'; });</script>
+</body></html>

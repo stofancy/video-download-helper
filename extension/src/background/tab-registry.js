@@ -1,0 +1,373 @@
+import { MAX_TAB_NETWORK_CANDIDATES, MEDIA_KIND, STORAGE_KEYS } from '../shared/constants.js';
+import { classifyMediaUrl, hostnameOf, normalizeHttpUrl } from '../shared/media.js';
+import { extensionFromUrl, parseContentDisposition, sanitizeFilename } from '../shared/naming.js';
+
+const tabs = new Map();
+const loading = new Map();
+const persistTimers = new Map();
+const changeTimers = new Map();
+const sniffPending = new Map();
+const hlsProbes = new Map();
+let changeHandler = null;
+
+function now() { return Date.now(); }
+function emptyState() {
+  return { domFrames: {}, network: [], dismissed: [], inspect: {}, hlsInfo: {}, pageUrl: '', updatedAt: now() };
+}
+function storageKey(tabId) { return `${STORAGE_KEYS.tabPrefix}${tabId}`; }
+function normalizePageKey(value) {
+  try { const url = new URL(value); return `${url.origin}${url.pathname}${url.search}`; } catch { return String(value || ''); }
+}
+function sanitizeState(raw) {
+  if (!raw || typeof raw !== 'object') return emptyState();
+  return {
+    domFrames: raw.domFrames && typeof raw.domFrames === 'object' ? raw.domFrames : {},
+    network: Array.isArray(raw.network) ? raw.network.filter((item) => item && normalizeHttpUrl(item.url)).slice(-MAX_TAB_NETWORK_CANDIDATES) : [],
+    dismissed: Array.isArray(raw.dismissed) ? raw.dismissed.filter((url) => normalizeHttpUrl(url)).slice(-200) : [],
+    inspect: raw.inspect && typeof raw.inspect === 'object' ? raw.inspect : {},
+    hlsInfo: raw.hlsInfo && typeof raw.hlsInfo === 'object' ? raw.hlsInfo : {},
+    pageUrl: normalizeHttpUrl(raw.pageUrl) || '',
+    updatedAt: Number(raw.updatedAt) || now(),
+  };
+}
+
+async function loadTab(tabId) {
+  const key = Number(tabId);
+  if (!Number.isFinite(key)) return emptyState();
+  if (tabs.has(key)) return tabs.get(key);
+  if (loading.has(key)) return loading.get(key);
+  const promise = (async () => {
+    let state = emptyState();
+    try {
+      const storageKeyName = storageKey(key);
+      const stored = await chrome.storage.session.get(storageKeyName);
+      if (stored?.[storageKeyName]) state = sanitizeState(stored[storageKeyName]);
+    } catch { /* a fresh ephemeral state is still usable */ }
+    tabs.set(key, state);
+    return state;
+  })();
+  loading.set(key, promise);
+  try { return await promise; } finally { loading.delete(key); }
+}
+
+function schedulePersist(tabId) {
+  if (persistTimers.has(tabId)) return;
+  persistTimers.set(tabId, setTimeout(async () => {
+    persistTimers.delete(tabId);
+    const state = tabs.get(tabId);
+    if (!state) return;
+    try { await chrome.storage.session.set({ [storageKey(tabId)]: state }); } catch { /* quota/transient */ }
+  }, 160));
+}
+
+function scheduleChange(tabId) {
+  if (changeTimers.has(tabId)) return;
+  changeTimers.set(tabId, setTimeout(() => {
+    changeTimers.delete(tabId);
+    try { changeHandler?.(tabId); } catch { /* noop */ }
+  }, 140));
+}
+
+export function setRegistryChangeHandler(handler) { changeHandler = handler; }
+
+export async function syncTabUrl(tabId, url) {
+  const state = await loadTab(tabId);
+  const normalized = normalizeHttpUrl(url);
+  if (!normalized) return state;
+  if (state.pageUrl && normalizePageKey(state.pageUrl) !== normalizePageKey(normalized)) {
+    Object.assign(state, emptyState());
+    state.pageUrl = normalized;
+    schedulePersist(tabId); scheduleChange(tabId);
+  } else if (!state.pageUrl) {
+    state.pageUrl = normalized; schedulePersist(tabId);
+  }
+  return state;
+}
+
+async function resetTabForNavigation(tabId, url) {
+  const state = await loadTab(tabId);
+  Object.assign(state, emptyState());
+  state.pageUrl = normalizeHttpUrl(url) || '';
+  for (const [requestId, item] of sniffPending) if (item.tabId === tabId) sniffPending.delete(requestId);
+  schedulePersist(tabId); scheduleChange(tabId);
+}
+
+function headersToMap(headers = []) {
+  const map = {};
+  for (const header of headers) {
+    if (!header?.name) continue;
+    map[String(header.name).toLowerCase()] = String(header.value ?? '').trim();
+  }
+  return map;
+}
+
+function parseTotalSize(headers) {
+  const contentRange = headers['content-range'];
+  if (contentRange) {
+    const match = /bytes\s+(?:\d+-\d+|\*)\/(\d+)/i.exec(contentRange);
+    if (match) { const total = Number(match[1]); if (Number.isFinite(total) && total > 0) return total; }
+  }
+  const length = Number(headers['content-length']);
+  return Number.isFinite(length) && length > 0 ? length : null;
+}
+
+async function registerNetwork(tabId, raw) {
+  const url = normalizeHttpUrl(raw.url);
+  if (!url) return;
+  const state = await loadTab(tabId);
+  if (state.dismissed.includes(url)) return;
+  const timestamp = Number(raw.at) || now();
+  const existing = state.network.find((item) => item.url === url);
+  if (existing) {
+    existing.lastSeen = Math.max(existing.lastSeen || 0, timestamp);
+    if (raw.kind && (raw.kind !== MEDIA_KIND.DIRECT || existing.kind === MEDIA_KIND.DIRECT)) existing.kind = raw.kind;
+    if (raw.mimeType) existing.mimeType = String(raw.mimeType).slice(0, 120);
+    if (raw.resourceType) existing.resourceType = raw.resourceType;
+    if (raw.size && Number.isFinite(Number(raw.size))) existing.size = Number(raw.size);
+    if (raw.fileName) existing.fileName = sanitizeFilename(raw.fileName, 'video', 140);
+    const idx = state.network.indexOf(existing); state.network.splice(idx, 1); state.network.push(existing);
+  } else {
+    state.network.push({
+      url, kind: raw.kind || MEDIA_KIND.DIRECT, mimeType: raw.mimeType ? String(raw.mimeType).slice(0, 120) : '',
+      size: raw.size && Number.isFinite(Number(raw.size)) ? Number(raw.size) : null,
+      fileName: raw.fileName ? sanitizeFilename(raw.fileName, 'video', 140) : '',
+      resourceType: raw.resourceType || '', frameId: Number.isInteger(raw.frameId) ? raw.frameId : 0,
+      firstSeen: timestamp, lastSeen: timestamp, source: 'network',
+    });
+    if (state.network.length > MAX_TAB_NETWORK_CANDIDATES) state.network.splice(0, state.network.length - MAX_TAB_NETWORK_CANDIDATES);
+  }
+  if ((raw.kind || existing?.kind) === MEDIA_KIND.HLS && !state.hlsInfo[url] && !hlsProbes.has(url)) {
+    probeHlsPlaylist(tabId, url).catch(() => {});
+  }
+  state.updatedAt = now();
+  schedulePersist(tabId); scheduleChange(tabId);
+}
+
+async function probeHlsPlaylist(tabId, url) {
+  if (hlsProbes.has(url)) return hlsProbes.get(url);
+  const promise = (async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    let info = { master: false, refs: [], failed: true, at: now() };
+    try {
+      const response = await fetch(url, { credentials: 'include', cache: 'no-store', signal: controller.signal });
+      if (response.ok) {
+        const text = await response.text();
+        if (text.length < 2_000_000) {
+          const refs = new Set(); let master = false;
+          const lines = text.split(/\r?\n/);
+          for (let index = 0; index < lines.length; index += 1) {
+            const line = lines[index].trim();
+            if (!line) continue;
+            if (line.startsWith('#EXT-X-STREAM-INF')) {
+              master = true;
+              for (let next = index + 1; next < lines.length; next += 1) {
+                const candidate = lines[next].trim();
+                if (!candidate) continue;
+                if (candidate.startsWith('#')) break;
+                try { refs.add(new URL(candidate, url).href); } catch { /* noop */ }
+                break;
+              }
+            } else if (line.startsWith('#EXT-X-MEDIA:')) {
+              master = true;
+              const match = /URI="([^"]+)"/.exec(line);
+              if (match) { try { refs.add(new URL(match[1], url).href); } catch { /* noop */ } }
+            }
+          }
+          info = { master, refs: [...refs], failed: false, at: now() };
+        }
+      }
+    } catch { /* keep failed marker */ } finally { clearTimeout(timer); }
+    const state = await loadTab(tabId);
+    state.hlsInfo[url] = info;
+    const keys = Object.keys(state.hlsInfo); if (keys.length > 64) delete state.hlsInfo[keys[0]];
+    hlsProbes.delete(url);
+    schedulePersist(tabId); scheduleChange(tabId);
+    return info;
+  })();
+  hlsProbes.set(url, promise);
+  return promise;
+}
+
+function sanitizeNumber(value, min, max) {
+  const number = Number(value); return Number.isFinite(number) && number >= min && number <= max ? number : null;
+}
+function sanitizeMeta(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  return {
+    title: String(raw.title || '').slice(0, 240).trim(),
+    poster: normalizeHttpUrl(raw.poster) || '',
+    duration: sanitizeNumber(raw.duration, 0.001, 31_536_000),
+    width: sanitizeNumber(raw.width, 1, 20_000), height: sanitizeNumber(raw.height, 1, 20_000),
+  };
+}
+
+export async function setDomSnapshot(tabId, frameId, payload) {
+  const state = await loadTab(tabId);
+  const safeFrame = Number.isInteger(frameId) && frameId >= 0 ? frameId : 0;
+  const pageUrl = normalizeHttpUrl(payload?.pageUrl) || state.pageUrl;
+  if (safeFrame === 0) {
+    const previousPage = state.domFrames?.['0']?.pageUrl;
+    if (previousPage && normalizePageKey(previousPage) !== normalizePageKey(pageUrl)) {
+      Object.assign(state, emptyState());
+    }
+    state.pageUrl = pageUrl;
+  }
+  const media = [];
+  const seen = new Set();
+  for (const item of Array.isArray(payload?.media) ? payload.media.slice(0, 24) : []) {
+    const url = normalizeHttpUrl(item?.url); if (!url || seen.has(url)) continue; seen.add(url);
+    const mimeType = String(item.mimeType || '').slice(0, 120);
+    media.push({
+      url, kind: classifyMediaUrl(url, { resourceType: 'dom', contentType: mimeType }) || MEDIA_KIND.DIRECT,
+      title: String(item.title || '').slice(0, 240).trim(), poster: normalizeHttpUrl(item.poster) || '',
+      duration: sanitizeNumber(item.duration, 0.001, 31_536_000), width: sanitizeNumber(item.width, 1, 20_000),
+      height: sanitizeNumber(item.height, 1, 20_000), mimeType, isCurrent: item.isCurrent === true,
+    });
+  }
+  state.domFrames[String(safeFrame)] = {
+    pageUrl, pageTitle: String(payload?.pageTitle || '').slice(0, 240).trim(), pageMeta: sanitizeMeta(payload?.pageMeta),
+    media, opaqueCount: Math.max(0, Math.min(100, Number(payload?.opaqueCount) || 0)), updatedAt: now(),
+  };
+  const frameKeys = Object.keys(state.domFrames);
+  for (const key of frameKeys) {
+    if (key !== '0' && now() - (state.domFrames[key].updatedAt || 0) > 10 * 60_000) delete state.domFrames[key];
+  }
+  state.updatedAt = now();
+  schedulePersist(tabId); scheduleChange(tabId);
+}
+
+export async function dismissCandidate(tabId, url) {
+  const normalized = normalizeHttpUrl(url); if (!normalized) return;
+  const state = await loadTab(tabId);
+  if (!state.dismissed.includes(normalized)) state.dismissed.push(normalized);
+  if (state.dismissed.length > 200) state.dismissed.shift();
+  schedulePersist(tabId); scheduleChange(tabId);
+}
+
+export async function setInspectResult(tabId, url, result) {
+  const normalized = normalizeHttpUrl(url); if (!normalized) return;
+  const state = await loadTab(tabId);
+  state.inspect[normalized] = { ...result, at: now() };
+  const keys = Object.keys(state.inspect); if (keys.length > 64) delete state.inspect[keys[0]];
+  schedulePersist(tabId); scheduleChange(tabId);
+}
+
+export async function getInspectResult(tabId, url) {
+  const normalized = normalizeHttpUrl(url); if (!normalized) return null;
+  const state = await loadTab(tabId);
+  return state.inspect[normalized] || null;
+}
+
+export async function getMergedCandidates(tabId, tabInfo = {}) {
+  if (tabInfo.url) await syncTabUrl(tabId, tabInfo.url);
+  const state = await loadTab(tabId);
+  const dismissed = new Set(state.dismissed);
+  const frames = Object.entries(state.domFrames).sort(([a], [b]) => Number(a) - Number(b));
+  const topFrame = state.domFrames?.['0'] || {};
+  const pageMeta = topFrame.pageMeta || {};
+  const topTitle = topFrame.pageTitle || tabInfo.title || '网页视频';
+  const networkByUrl = new Map(state.network.map((item) => [item.url, item]));
+  const map = new Map();
+  for (const [frameKey, frame] of frames) {
+    for (const item of frame.media || []) {
+      if (dismissed.has(item.url)) continue;
+      const network = networkByUrl.get(item.url);
+      const kind = network && (network.kind === MEDIA_KIND.HLS || network.kind === MEDIA_KIND.DASH) ? network.kind : (item.kind || network?.kind || MEDIA_KIND.DIRECT);
+      const existing = map.get(item.url);
+      if (existing && !item.isCurrent) continue;
+      map.set(item.url, {
+        url: item.url, kind, source: network ? 'dom+network' : 'dom',
+        mimeType: item.mimeType || network?.mimeType || '', size: network?.size || null, fileName: network?.fileName || '',
+        width: item.width || null, height: item.height || null, duration: item.duration || null,
+        poster: item.poster || pageMeta.poster || null,
+        title: item.title || pageMeta.title || topTitle || '网页视频',
+        isCurrent: item.isCurrent === true, frameId: Number(frameKey) || 0,
+        firstSeen: network?.firstSeen || null, lastSeen: network?.lastSeen || null,
+        pageUrl: normalizeHttpUrl(frame.pageUrl) || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '',
+        inspect: state.inspect[item.url] || null,
+      });
+    }
+  }
+  for (const network of state.network) {
+    if (dismissed.has(network.url)) continue;
+    if (map.has(network.url)) continue;
+    const fileTitle = network.fileName ? network.fileName.replace(/\.[a-z0-9]{2,5}$/i, '') : '';
+    map.set(network.url, {
+      url: network.url, kind: network.kind, source: 'network', mimeType: network.mimeType || '', size: network.size || null,
+      fileName: network.fileName || '', width: pageMeta.width || null, height: pageMeta.height || null,
+      duration: pageMeta.duration || null, poster: pageMeta.poster || null,
+      title: fileTitle || pageMeta.title || topTitle || '网页视频', isCurrent: false, frameId: network.frameId || 0,
+      firstSeen: network.firstSeen || null, lastSeen: network.lastSeen || null,
+      pageUrl: normalizeHttpUrl(tabInfo.url) || state.pageUrl || '', inspect: state.inspect[network.url] || null,
+    });
+  }
+  // A loaded master playlist makes its child media/audio playlists redundant.
+  const childUrls = new Set();
+  for (const info of Object.values(state.hlsInfo)) {
+    if (info?.master && Array.isArray(info.refs)) for (const ref of info.refs) childUrls.add(ref);
+  }
+  const candidates = [...map.values()].filter((candidate) => !(candidate.kind === MEDIA_KIND.HLS && childUrls.has(candidate.url)));
+  const rank = (candidate) => candidate.isCurrent ? 0
+    : candidate.source === 'dom+network' ? 1
+    : candidate.source === 'dom' ? 2
+    : candidate.kind === MEDIA_KIND.HLS ? 3
+    : candidate.kind === MEDIA_KIND.DASH ? 4 : 5;
+  candidates.sort((a, b) => rank(a) - rank(b) || (a.firstSeen || 0) - (b.firstSeen || 0));
+  return candidates;
+}
+
+export async function getOpaqueCount(tabId) {
+  const state = await loadTab(tabId);
+  return Math.max(0, Number(state.domFrames?.['0']?.opaqueCount) || 0);
+}
+
+export async function handleTabRemoved(tabId) {
+  tabs.delete(tabId); loading.delete(tabId);
+  for (const map of [persistTimers, changeTimers]) { if (map.has(tabId)) { clearTimeout(map.get(tabId)); map.delete(tabId); } }
+  try { await chrome.storage.session.remove(storageKey(tabId)); } catch { /* noop */ }
+}
+
+export function registerWebRequestListeners() {
+  const types = ['media', 'xmlhttprequest', 'object', 'other', 'main_frame'];
+  chrome.webRequest.onBeforeRequest.addListener((details) => {
+    if (details.tabId < 0) return;
+    const requestId = details.requestId;
+    if (details.type === 'main_frame') {
+      resetTabForNavigation(details.tabId, details.url).then(async () => {
+        const kind = classifyMediaUrl(details.url, { resourceType: 'main_frame' });
+        if (kind) await registerNetwork(details.tabId, { url: details.url, kind, resourceType: 'main_frame', frameId: 0, at: details.timeStamp });
+      }).catch(() => {});
+      return;
+    }
+    const kind = classifyMediaUrl(details.url, { resourceType: details.type });
+    if (kind) {
+      registerNetwork(details.tabId, { url: details.url, kind, resourceType: details.type, frameId: details.frameId, at: details.timeStamp }).catch(() => {});
+    }
+    if (['media', 'object', 'xmlhttprequest', 'other'].includes(details.type)) {
+      if (sniffPending.size > 400) { const oldest = sniffPending.keys().next().value; sniffPending.delete(oldest); }
+      sniffPending.set(requestId, { tabId: details.tabId, frameId: details.frameId, type: details.type, url: details.url, kind, at: details.timeStamp });
+    }
+  }, { urls: ['http://*/*', 'https://*/*'], types });
+
+  chrome.webRequest.onHeadersReceived.addListener((details) => {
+    const pending = sniffPending.get(details.requestId);
+    if (!pending || pending.tabId !== details.tabId) return;
+    const headers = headersToMap(details.responseHeaders || []);
+    const mimeType = String(headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    let kind = pending.kind || classifyMediaUrl(details.url, { resourceType: pending.type, contentType: mimeType });
+    if (!kind && ['media', 'object'].includes(pending.type) && /^(video|audio)\//.test(mimeType) && mimeType !== 'video/mp2t' && mimeType !== 'video/iso.segment') {
+      kind = MEDIA_KIND.DIRECT;
+    }
+    if (!kind) return;
+    pending.kind = kind;
+    registerNetwork(pending.tabId, {
+      url: details.url, kind, resourceType: pending.type, frameId: pending.frameId, at: details.timeStamp || pending.at,
+      mimeType, size: parseTotalSize(headers), fileName: parseContentDisposition(headers['content-disposition']) || '',
+    }).catch(() => {});
+  }, { urls: ['http://*/*', 'https://*/*'], types }, ['responseHeaders']);
+
+  const cleanup = (details) => { sniffPending.delete(details.requestId); };
+  chrome.webRequest.onCompleted.addListener(cleanup, { urls: ['http://*/*', 'https://*/*'], types });
+  chrome.webRequest.onErrorOccurred.addListener(cleanup, { urls: ['http://*/*', 'https://*/*'], types });
+}

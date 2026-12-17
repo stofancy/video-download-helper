@@ -1,0 +1,21 @@
+{
+  "name": "video-download-helper-reworked",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "scripts": {
+    "test": "node --test tests/unit/*.test.mjs",
+    "test:e2e": "node tests/e2e/run.mjs && node tests/e2e/filename-check.mjs",
+    "test:installed": "node tests/e2e/installed-chrome-smoke.mjs",
+    "build": "node scripts/build.mjs",
+    "test:all": "npm test && npm run test:e2e"
+  },
+  "devDependencies": {
+    "@xmldom/xmldom": "^0.9.12",
+    "mediabunny": "1.66.7",
+    "playwright-core": "1.66.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

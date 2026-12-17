@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Video Download Helper — 设置</title>
+  <link rel="stylesheet" href="./options.css">
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <div class="hero-brand">
+        <span class="hero-mark" aria-hidden="true"><svg viewBox="0 0 32 32" width="34" height="34"><path d="M16 5.2v12.2m0 0 5.2-5.2M16 17.4l-5.2-5.2M7.5 24.4h17" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+        <div><p class="eyebrow">LOCAL MEDIA KEEPER</p><h1>Video Download Helper</h1></div>
+      </div>
+      <p class="hero-lead">把网页里正在播放的视频，安静地保存到本机。没有服务器，没有排队，没有隐藏的第三次上传。</p>
+      <div class="hero-chips" aria-label="产品特性"><span>不上传链接</span><span>直链 · HLS · DASH</span><span>纯本机合并</span><span>进度可追踪</span></div>
+    </header>
+
+    <main class="layout">
+      <div class="primary-column">
+        <form id="settings-form" class="card" novalidate>
+          <div class="card-heading"><div><p class="kicker">保存偏好</p><h2>保存到哪里，叫什么名字</h2></div><span class="badge">自动保存到下载目录</span></div>
+
+          <div class="field">
+            <label for="downloadFolder">下载子目录</label>
+            <input id="downloadFolder" name="downloadFolder" type="text" maxlength="120" autocomplete="off" spellcheck="false" placeholder="例如 Video Download Helper" aria-describedby="folder-hint">
+            <p id="folder-hint" class="hint">相对于 Chrome 的默认下载目录，最多三层；留空则直接保存到下载根目录。</p>
+          </div>
+
+          <div class="field">
+            <label for="filenameTemplate">文件名模板</label>
+            <input id="filenameTemplate" name="filenameTemplate" type="text" maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="template-hint preview-label">
+            <div class="token-row" aria-label="可用变量">
+              <button type="button" class="token" data-token="{title}">+ {title} 标题</button>
+              <button type="button" class="token" data-token="{quality}">+ {quality} 画质</button>
+              <button type="button" class="token" data-token="{domain}">+ {domain} 域名</button>
+              <button type="button" class="token" data-token="{date}">+ {date} 日期</button>
+            </div>
+            <p id="template-hint" class="hint">可用变量：<code>{title}</code> <code>{quality}</code> <code>{domain}</code> <code>{date}</code>。非法路径字符会被自动清理，同名文件不会互相覆盖。</p>
+            <div class="preview-line" id="preview-label"><span>文件名预览</span><code id="filename-preview">video.mp4</code></div>
+          </div>
+
+          <div class="switch-row">
+            <div class="switch-copy"><span class="switch-title" id="overlay-label">在视频上显示悬浮保存按钮</span><span class="switch-desc">鼠标移到有可读直链的足够大视频上时，右上角出现「保存视频」。HLS / DASH 及关闭后仍可从工具栏弹窗保存。</span></div>
+            <label class="switch"><input id="showOverlay" name="showOverlay" type="checkbox" aria-labelledby="overlay-label"><span class="slider" aria-hidden="true"></span></label>
+          </div>
+
+          <div class="switch-row">
+            <div class="switch-copy"><span class="switch-title" id="ask-label">每次保存前询问位置</span><span class="switch-desc">打开 Chrome 的另存为对话框。批量保存时会多一步确认；关闭后直接进入上方子目录。</span></div>
+            <label class="switch"><input id="askWhereToSave" name="askWhereToSave" type="checkbox" aria-labelledby="ask-label"><span class="slider" aria-hidden="true"></span></label>
+          </div>
+
+          <fieldset class="field quality-field">
+            <legend>悬浮按钮与默认下载的画质</legend>
+            <div class="radio-grid">
+              <label class="radio-card"><input type="radio" name="preferredQuality" value="best"><span class="radio-content"><strong>最佳画质</strong><small>选择分辨率与码率最高的变体，适合收藏原片。</small></span></label>
+              <label class="radio-card"><input type="radio" name="preferredQuality" value="smallest"><span class="radio-content"><strong>最小画质</strong><small>选择最省空间/流量的变体，适合快速分享。</small></span></label>
+            </div>
+            <p class="hint">在弹窗中点「选择画质」仍可逐次指定其他画质。</p>
+          </fieldset>
+
+          <div class="form-actions">
+            <button class="btn btn-primary" id="save-btn" type="submit">保存设置</button>
+            <button class="btn btn-secondary" id="reset-btn" type="button">恢复默认</button>
+            <span id="save-status" class="save-status" role="status" aria-live="polite"></span>
+          </div>
+        </form>
+
+        <section class="card" aria-labelledby="how-title">
+          <div class="card-heading"><div><p class="kicker">三条路径</p><h2 id="how-title">它如何保存一个视频</h2></div></div>
+          <ol class="how-list">
+            <li><span class="how-num">01</span><div><h3>发现真实的媒体请求</h3><p>页面上的播放器请求什么，扩展就看到什么：直接的 MP4/WebM 文件、HLS 的 m3u8 清单，或 DASH 的 mpd 清单。视频被 blob: 隐藏时，也不靠猜页面 DOM。</p></div></li>
+            <li><span class="how-num">02</span><div><h3>只在本机整理文件</h3><p>直链交给 Chrome 原生下载；HLS/DASH 在一个没有界面的扩展页面内按清单下载分片、合并音频轨，并由浏览器内置媒体工具重新封装成标准 MP4。</p></div></li>
+            <li><span class="how-num">03</span><div><h3>把结果交给下载管理器</h3><p>最终文件通过 Chrome 下载保存到你指定的目录。关闭弹窗后，任务仍在后台推进；你可以在「下载记录」里查看进度、取消、重试或定位文件。</p></div></li>
+          </ol>
+        </section>
+      </div>
+
+      <aside class="side-column">
+        <section class="card privacy-card" aria-labelledby="privacy-title">
+          <div class="shield" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 3.2 19 6v5.3c0 4.4-2.8 7.6-7 9.5-4.2-1.9-7-5.1-7-9.5V6l7-2.8Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m8.6 12 2.3 2.3 4.5-4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+          <p class="kicker">隐私设计</p><h2 id="privacy-title">只在本机发生</h2>
+          <p class="card-intro">没有分析服务器，也不依赖 NAS。扩展只为当前页面寻找可播放的媒体并保存到你授权的 Chrome 下载目录。</p>
+          <ul class="check-list">
+            <li>不收集、不上传你访问的 URL 和视频标题</li>
+            <li>不注入广告、不替换播放器、不发送遥测</li>
+            <li>设置、检测缓存和下载记录都留在 Chrome 本地存储</li>
+            <li>请求只发往视频原本所在的站点，不转发给分析或下载服务</li>
+          </ul>
+          <div class="privacy-pill"><span class="pulse-dot"></span>本地处理 · 无需安装额外软件</div>
+        </section>
+
+        <section class="card" aria-labelledby="boundary-title">
+          <p class="kicker">诚实边界</p><h2 id="boundary-title">能做什么，不做什么</h2>
+          <ul class="boundary-list">
+            <li><strong class="ok">支持</strong><span>直链 MP4 / WebM / MOV / M4A 等公开文件；常见 HLS 点播（MPEG-TS 或 fMP4，包含标准 AES-128 加密）；单 Period 的点播 DASH（H.264 / AAC 等 MP4 可封装的编码）。</span></li>
+            <li><strong class="no">不绕过</strong><span>DRM / Widevine / FairPlay 等版权保护、付费墙或登录限制；YouTube 等使用专有签名或反爬机制的服务也不在支持范围内。</span></li>
+            <li><strong class="warn">限制</strong><span>直播流、多 Period DASH、仅以 blob: 且没有可读清单的视频无法保存；部分站点要求页面上下文、Referer、登录态或签名，链接会过期或读取失败。HLS/DASH 合并需要占用本机内存，超长视频请先用小片段验证。</span></li>
+          </ul>
+        </section>
+
+        <section class="card" aria-labelledby="data-title">
+          <p class="kicker">数据与权限</p><h2 id="data-title">为什么需要这些权限</h2>
+          <ul class="permission-list">
+            <li><code>webRequest</code><span>观察媒体请求以发现真实清单，不拦截也不修改页面流量</span></li>
+            <li><code>downloads</code><span>把完成的文件写入你的下载目录</span></li>
+            <li><code>offscreen</code><span>在后台完成 HLS/DASH 的分片合并</span></li>
+            <li><code>storage</code><span>只在本机保存设置、临时检测结果和下载记录</span></li>
+          </ul>
+          <div class="data-actions"><button id="clear-history" class="btn btn-secondary" type="button">清除已完成/失败记录</button><span id="data-status" class="hint inline-status" role="status" aria-live="polite"></span></div>
+          <p class="hint">只清除扩展内的历史记录，不会删除已经下载到磁盘的文件。</p>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="footer"><span id="version-label">Video Download Helper v1.0.0</span><span>文件属于你，处理留在你的电脑。</span></footer>
+  </div>
+  <div id="options-toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="./options.js"></script>
+</body>
+</html>

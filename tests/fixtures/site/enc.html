@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HLS AES-128 加密示例</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/site.css">
+</head><body>
+<nav class="nav"><strong>VDH · 本地验证站</strong><a href="/direct.html">直链</a><a href="/hls.html">HLS</a><a href="/dash.html">DASH</a><a href="/blob.html">仅 blob</a><a href="/empty.html">无视频</a><span>仅供扩展自动化测试</span></nav>
+<main>
+<p class="eyebrow">HLS / 标准 AES-128 加密点播</p><h1>有钥匙，就能点播</h1>
+<p class="lead">这是一条标准的 AES-128 加密 HLS 点播清单。密钥跟随清单公开提供，扩展在本机取密钥、解密分片并转封装成 MP4，密钥与视频都不会离开这台电脑。</p>
+<meta property="og:title" content="AES-128 加密点播 · 山谷来信"><meta property="og:image" content="/media/poster.svg">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject","name":"AES-128 加密点播 · 山谷来信","thumbnailUrl":"/media/poster.svg","duration":"PT3S","width":640,"height":360}</script>
+<div class="stage"><div class="player"><img class="poster-card" src="/media/poster.svg" alt="加密点播封面" width="1280" height="720"></div><aside class="info"><span class="badge">HLS · AES-128 · 公开测试密钥</span><h2>标准加密，不是 DRM</h2><p>与 Widevine / FairPlay 等受版权保护、没有可用密钥的 DRM 不同，这里的清单明确给出可用的 AES-128 密钥 URI。扩展使用浏览器内置 WebCrypto 在本机解密。</p><div class="facts"><div class="fact"><span>加密方式</span><b>AES-128-CBC</b></div><div class="fact"><span>分片</span><b>3 段 MPEG-TS</b></div><div class="fact"><span>输出</span><b>MP4 · 640 × 360</b></div></div><pre id="manifest-preview">正在加载加密清单…</pre></aside></div>
+</main>
+<script>const preview=document.getElementById('manifest-preview');fetch('/media/hls-enc/stream.m3u8',{cache:'no-store'}).then(r=>r.text()).then(text=>{preview.textContent=text;document.documentElement.dataset.fixtureReady='enc';}).catch(e=>{preview.textContent=String(e);});</script>
+</body></html>

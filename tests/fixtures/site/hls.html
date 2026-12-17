@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HLS 多画质示例</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/site.css">
+</head><body>
+<nav class="nav"><strong>VDH · 本地验证站</strong><a href="/direct.html">直链</a><a href="/hls.html">HLS</a><a href="/dash.html">DASH</a><a href="/blob.html">仅 blob</a><a href="/empty.html">无视频</a><span>仅供扩展自动化测试</span></nav>
+<main>
+<p class="eyebrow">HLS / 自适应码率</p><h1>一条清单，两种画质</h1><p class="lead">播放器通常会先读取一份 master 清单，再拉取不同画质的媒体清单与分片。这里的页面脚本模拟这一过程，用来验证扩展能折叠重复清单、展示画质并只合并选中的轨。</p>
+<meta property="og:title" content="HLS 多画质示例 · 海边小镇"><meta property="og:image" content="/media/poster.svg"><script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject","name":"HLS 多画质示例 · 海边小镇","thumbnailUrl":"/media/poster.svg","duration":"PT3S","width":640,"height":360}</script><div class="stage"><div class="player"><img class="poster-card" src="/media/poster.svg" alt="测试视频封面" width="1280" height="720"></div><aside class="info"><span class="badge">HLS · MPEG-TS · 2 个变体</span><h2>选择 360p 或 180p</h2><p>点开「选择画质」会读取主清单。扩展会在本机把选中文档的 TS 分片转封装为 MP4，并合并音频轨。</p><div class="facts"><div class="fact"><span>高画质</span><b>640 × 360 · 约 2.1 Mbps</b></div><div class="fact"><span>低画质</span><b>320 × 180 · 约 310 Kbps</b></div><div class="fact"><span>输出</span><b>playable.mp4</b></div></div><pre id="manifest-preview">正在加载 master.m3u8 …</pre></aside></div>
+</main>
+<script>const preview=document.getElementById('manifest-preview');
+fetch('/media/hls/master.m3u8',{cache:'no-store'}).then(r=>r.text()).then(async text=>{
+  const children=[...text.matchAll(/^(?!#)(.+stream\.m3u8)\s*$/gm)].map(m=>m[1].trim());
+  for(const child of children){ await fetch('/media/hls/'+child,{cache:'no-store'}).then(r=>r.text()); }
+  preview.textContent=text; document.documentElement.dataset.fixtureReady='hls';
+}).catch(e=>{preview.textContent=String(e);});</script>
+</body></html>

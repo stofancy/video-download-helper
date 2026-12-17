@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HLS 独立音轨示例</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/site.css">
+</head><body>
+<nav class="nav"><strong>VDH · 本地验证站</strong><a href="/direct.html">直链</a><a href="/hls.html">HLS</a><a href="/dash.html">DASH</a><a href="/blob.html">仅 blob</a><a href="/empty.html">无视频</a><span>仅供扩展自动化测试</span></nav>
+<main>
+<p class="eyebrow">HLS / 独立音频 rendition</p><h1>画面一条清单，声音另一条</h1>
+<p class="lead">这是 HLS 常见的分离音轨布局：主清单通过 EXT-X-MEDIA 引用独立的音频清单，视频清单里没有音频。扩展必须找到与所选画面对应的音频轨，并将两者一起合并。</p>
+<meta property="og:title" content="HLS 独立音轨示例 · 晨雾电台"><meta property="og:image" content="/media/poster.svg">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject","name":"HLS 独立音轨示例 · 晨雾电台","thumbnailUrl":"/media/poster.svg","duration":"PT3S","width":640,"height":360}</script>
+<div class="stage"><div class="player"><img class="poster-card" src="/media/poster.svg" alt="独立音轨示例封面" width="1280" height="720"></div><aside class="info"><span class="badge">HLS · 视频 + 独立 AAC 音轨</span><h2>把第二条流找回来</h2><p>主清单列出音频组 Main，视频变体通过 AUDIO="aud" 与它配对。扩展下载两条清单的分片，再合并为一个带声音的标准 MP4。</p><div class="facts"><div class="fact"><span>视频</span><b>640 × 360 · H.264</b></div><div class="fact"><span>音频</span><b>AAC · 48 kHz</b></div><div class="fact"><span>声道</span><b>立体声 / 单声道以源为准</b></div></div><pre id="manifest-preview">正在加载 master.m3u8 …</pre></aside></div>
+</main>
+<script>const preview=document.getElementById('manifest-preview');fetch('/media/hls-alt/master.m3u8',{cache:'no-store'}).then(r=>r.text()).then(async text=>{for(const child of ['video/stream.m3u8','audio/stream.m3u8']) await fetch('/media/hls-alt/'+child,{cache:'no-store'}).then(r=>r.text());preview.textContent=text;document.documentElement.dataset.fixtureReady='alt';}).catch(e=>{preview.textContent=String(e);});</script>
+</body></html>

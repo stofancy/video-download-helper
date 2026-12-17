@@ -1,0 +1,330 @@
+(function initVideoDownloadHelper(root) {
+  'use strict';
+  if (root.__vdhContentLoaded) return;
+  root.__vdhContentLoaded = true;
+  if (!root.chrome?.runtime?.id) return;
+
+  const SETTINGS_KEY = 'vdh.settings.v1';
+  const records = new Map();
+  let showOverlay = true;
+  let lastSnapshot = '';
+  let positionFrame = 0;
+  let scanTimer = null;
+  let metadataCache = { at: 0, value: null };
+
+  loadSettings();
+  scheduleScan(0);
+  root.setInterval(() => scheduleScan(0), 2000);
+
+  const observer = new MutationObserver(() => scheduleScan());
+  if (document.documentElement) {
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  document.addEventListener('loadedmetadata', scheduleScan, true);
+  document.addEventListener('loadeddata', scheduleScan, true);
+  document.addEventListener('durationchange', scheduleScan, true);
+  document.addEventListener('emptied', scheduleScan, true);
+  root.addEventListener('scroll', schedulePositionUpdate, { passive: true, capture: true });
+  root.addEventListener('resize', schedulePositionUpdate, { passive: true });
+  root.addEventListener('popstate', () => scheduleScan(0));
+
+  if (root.chrome?.storage?.onChanged) {
+    root.chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local' || !changes[SETTINGS_KEY]) return;
+      applySettings(changes[SETTINGS_KEY].newValue);
+    });
+  }
+  if (root.chrome?.runtime?.onMessage) {
+    root.chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+      if (message?.type === 'content.rescan') {
+        scanNow();
+        sendSnapshot(true).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+        return true;
+      }
+      return undefined;
+    });
+  }
+
+  async function loadSettings() {
+    try {
+      const stored = await root.chrome.storage.local.get(SETTINGS_KEY);
+      applySettings(stored?.[SETTINGS_KEY]);
+    } catch { /* default settings already applied */ }
+  }
+
+  function applySettings(raw) {
+    showOverlay = raw?.showOverlay !== false;
+    for (const record of records.values()) {
+      if (!showOverlay) { record.host.classList.remove('visible'); record.host.style.display = 'none'; }
+      else updatePosition(record);
+    }
+  }
+
+  function scheduleScan(delay = 180) {
+    if (scanTimer) return;
+    scanTimer = root.setTimeout(() => { scanTimer = null; scanNow(); }, delay);
+  }
+
+  function findVideos() {
+    // Only query actual <video> elements. Walking every element for open shadow roots was measurably expensive on feed pages.
+    return [...document.querySelectorAll('video')];
+  }
+
+  function scanNow() {
+    for (const video of findVideos()) {
+      if (!(video instanceof HTMLVideoElement)) continue;
+      let record = records.get(video);
+      if (!record) { record = createRecord(video); records.set(video, record); }
+      const nextSrc = video.currentSrc || video.src || '';
+      if (record.lastSrc !== nextSrc) { resetButton(record); record.lastSrc = nextSrc; }
+      updatePosition(record);
+    }
+    for (const [video, record] of records) {
+      if (video.isConnected) continue;
+      clearTimeout(record.hideTimer); clearTimeout(record.toastTimer);
+      record.host.remove(); records.delete(video);
+    }
+    sendSnapshot(false).catch(() => {});
+  }
+
+  function createRecord(video) {
+    const host = document.createElement('div');
+    host.setAttribute('data-vdh-overlay-host', '');
+    host.style.cssText = 'all:initial;position:fixed;z-index:2147483647;display:none;pointer-events:none;overflow:visible;margin:0;padding:0;border:0;background:transparent;';
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = overlayMarkup();
+    (document.body || document.documentElement).appendChild(host);
+    const button = shadow.querySelector('.vdh-save');
+    const label = button.querySelector('.vdh-label');
+    const toast = shadow.querySelector('.vdh-toast');
+    const record = {
+      video, host, shadow, button, label, toast, hideTimer: null, toastTimer: null, visible: false,
+      busy: false, lastSrc: video.currentSrc || video.src || '',
+    };
+    button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); quickDownload(record); });
+    button.addEventListener('pointerdown', (event) => event.stopPropagation());
+    button.addEventListener('mousedown', (event) => event.stopPropagation());
+    button.addEventListener('touchstart', (event) => event.stopPropagation(), { passive: true });
+    button.addEventListener('mouseenter', () => show(record));
+    button.addEventListener('mouseleave', () => scheduleHide(record));
+    button.addEventListener('focus', () => show(record));
+    button.addEventListener('blur', () => scheduleHide(record));
+    video.addEventListener('mouseenter', () => show(record), { passive: true });
+    video.addEventListener('mouseleave', () => scheduleHide(record), { passive: true });
+    video.addEventListener('focusin', () => show(record), { passive: true });
+    video.addEventListener('focusout', () => scheduleHide(record), { passive: true });
+    return record;
+  }
+
+  function resetButton(record) {
+    record.busy = false; record.button.disabled = false; record.label.textContent = '保存视频';
+  }
+
+  function overlayMarkup() {
+    return `<style>
+      :host{all:initial}
+      .vdh-btn{position:absolute;top:12px;right:12px;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px 0 9px;border:1px solid rgba(255,255,255,.22);border-radius:11px;background:rgba(17,19,24,.86);color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.28);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:600 12.5px/1 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;letter-spacing:.01em;cursor:pointer;opacity:0;transform:translateY(-4px) scale(.98);transition:opacity .16s ease,transform .16s ease,background .16s ease;pointer-events:none;white-space:nowrap;-webkit-font-smoothing:antialiased}
+      :host(.visible) .vdh-btn{opacity:1;transform:none;pointer-events:auto}
+      .vdh-btn:hover{background:#ea5a2a;border-color:transparent}
+      .vdh-btn:active{transform:scale(.97)}
+      .vdh-btn:focus-visible{outline:2px solid #fff;outline-offset:2px;opacity:1;pointer-events:auto}
+      .vdh-btn:disabled{opacity:.7;cursor:progress}
+      .vdh-icon{width:17px;height:17px;display:block;flex:none}
+      .vdh-toast{position:absolute;top:54px;right:12px;max-width:min(280px,calc(100% - 24px));padding:8px 10px;border-radius:9px;background:rgba(17,19,24,.93);color:#f8fafc;box-shadow:0 8px 24px rgba(0,0,0,.28);font:500 12px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;pointer-events:none}
+      .vdh-toast[hidden]{display:none}
+      .vdh-toast[data-type='error']{background:rgba(127,29,29,.96);color:#fff}
+      @media (prefers-reduced-motion:reduce){.vdh-btn{transition:none}}
+    </style><button class="vdh-btn vdh-save" type="button" aria-label="保存此视频" title="用 Video Download Helper 保存此视频"><svg class="vdh-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0 4.2-4.2M12 14.5l-4.2-4.2M5 19.2h14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="vdh-label">保存视频</span></button><div class="vdh-toast" role="status" aria-live="polite" hidden></div>`;
+  }
+
+  function show(record) {
+    if (!showOverlay) return;
+    clearTimeout(record.hideTimer);
+    if (!record.video.isConnected) return;
+    record.visible = true;
+    updatePosition(record);
+    record.host.classList.add('visible');
+  }
+
+  function scheduleHide(record) {
+    clearTimeout(record.hideTimer);
+    record.hideTimer = root.setTimeout(() => {
+      if (record.button.matches(':hover') || record.shadow.activeElement === record.button || record.button.disabled) return;
+      record.visible = false;
+      record.host.classList.remove('visible');
+    }, 280);
+  }
+
+  function updatePosition(record) {
+    const { video, host } = record;
+    if (!showOverlay || !video.isConnected) { host.style.display = 'none'; return; }
+    const rect = video.getBoundingClientRect();
+    const style = root.getComputedStyle(video);
+    const hasDirectSource = collectVideoSources(video).length > 0;
+    const usable = hasDirectSource && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0 && rect.width >= 140 && rect.height >= 80
+      && rect.bottom > 4 && rect.right > 4 && rect.top < root.innerHeight - 4 && rect.left < root.innerWidth - 4;
+    if (!usable) { host.style.display = 'none'; return; }
+    host.style.display = 'block';
+    host.style.left = `${Math.round(rect.left)}px`; host.style.top = `${Math.round(rect.top)}px`;
+    host.style.width = `${Math.round(rect.width)}px`; host.style.height = `${Math.round(rect.height)}px`;
+  }
+
+  function schedulePositionUpdate() {
+    if (positionFrame) return;
+    positionFrame = root.requestAnimationFrame(() => { positionFrame = 0; for (const record of records.values()) updatePosition(record); });
+  }
+
+  function showToast(record, text, type = 'info') {
+    record.toast.textContent = String(text || '').slice(0, 180);
+    record.toast.dataset.type = type;
+    record.toast.hidden = false;
+    clearTimeout(record.toastTimer);
+    record.toastTimer = root.setTimeout(() => { record.toast.hidden = true; }, type === 'error' ? 5200 : 3600);
+  }
+
+  async function quickDownload(record) {
+    if (record.busy) return;
+    record.busy = true; record.button.disabled = true; record.label.textContent = '正在加入…';
+    try {
+      const urls = collectVideoSources(record.video).map((item) => item.url);
+      const response = await send({
+        type: 'content.quickDownload',
+        media: { urls, blob: String(record.video.currentSrc || '').startsWith('blob:'), title: getVideoTitle(record.video, metadata()) },
+      });
+      if (!response?.ok) throw new Error(response?.error?.message || '无法开始下载，请点击工具栏图标重试');
+      record.label.textContent = '已加入下载';
+      showToast(record, '已开始保存。进度和画质可在工具栏图标中查看。', 'success');
+      root.setTimeout(() => { if (record.video.isConnected) resetButton(record); }, 6000);
+    } catch (error) {
+      resetButton(record);
+      showToast(record, String(error?.message || '下载失败').slice(0, 150), 'error');
+    }
+  }
+
+  function send(message) {
+    return new Promise((resolve, reject) => {
+      try {
+        root.chrome.runtime.sendMessage(message, (response) => {
+          const error = root.chrome.runtime.lastError;
+          if (error) reject(new Error(error.message || '扩展后台不可用'));
+          else resolve(response);
+        });
+      } catch (error) { reject(error); }
+    });
+  }
+
+  function collectVideoSources(video) {
+    const urls = []; const seen = new Set();
+    const add = (value, mimeType = '') => {
+      if (!value) return;
+      try {
+        const url = new URL(String(value), location.href);
+        if (!/^https?:$/.test(url.protocol)) return;
+        const href = url.href; if (seen.has(href)) return; seen.add(href);
+        urls.push({ url: href, mimeType: String(mimeType || '').split(';')[0].trim() });
+      } catch { /* ignore malformed source */ }
+    };
+    const current = video.currentSrc || video.src || '';
+    add(current, video.getAttribute('type') || '');
+    for (const source of video.querySelectorAll('source')) add(source.src || source.getAttribute('src') || '', source.type || '');
+    return urls;
+  }
+
+  function metaContent(selector) {
+    const node = document.querySelector(selector); return node ? String(node.getAttribute('content') || '').trim() : '';
+  }
+
+  function parseIsoDuration(value) {
+    const match = /^P(?:(\d+(?:\.\d+)?)Y)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/i.exec(String(value || '').trim());
+    if (!match) return null;
+    const n = (part) => part === undefined ? 0 : Number(part);
+    const total = n(match[1]) * 365 * 86400 + n(match[2]) * 30 * 86400 + n(match[3]) * 86400 + n(match[4]) * 3600 + n(match[5]) * 60 + n(match[6]);
+    return Number.isFinite(total) && total > 0 ? total : null;
+  }
+
+  function findVideoJsonLd(value, depth = 0) {
+    if (!value || depth > 6) return null;
+    if (Array.isArray(value)) { for (const item of value) { const found = findVideoJsonLd(item, depth + 1); if (found) return found; } return null; }
+    if (typeof value !== 'object') return null;
+    const type = Array.isArray(value['@type']) ? value['@type'] : [value['@type']];
+    if (type.some((name) => /VideoObject|Movie/i.test(String(name || '')))) return value;
+    for (const key of ['@graph', 'mainEntity', 'itemListElement', 'video']) { const found = findVideoJsonLd(value[key], depth + 1); if (found) return found; }
+    return null;
+  }
+
+  function metadata() {
+    const now = Date.now();
+    if (metadataCache.value && now - metadataCache.at < 3000) return metadataCache.value;
+    let jsonLd = null;
+    for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8)) {
+      try { jsonLd = findVideoJsonLd(JSON.parse(script.textContent || '')); if (jsonLd) break; } catch { /* malformed JSON-LD is common */ }
+    }
+    const absolute = (value) => { try { const url = new URL(String(value || ''), location.href); return /^https?:$/.test(url.protocol) ? url.href : ''; } catch { return ''; } };
+    let thumb = jsonLd?.thumbnailUrl;
+    if (Array.isArray(thumb)) thumb = thumb[0]; if (thumb && typeof thumb === 'object') thumb = thumb.url || thumb.contentUrl;
+    const durationFromLd = parseIsoDuration(jsonLd?.duration);
+    const value = {
+      title: String(jsonLd?.name || metaContent('meta[property="og:title"]') || metaContent('meta[name="twitter:title"]') || document.title || location.hostname).replace(/\s+/g, ' ').trim().slice(0, 240),
+      poster: absolute(thumb || metaContent('meta[property="og:image"]') || metaContent('meta[name="twitter:image"]')) || '',
+      duration: durationFromLd,
+      width: Number(jsonLd?.width) || Number(jsonLd?.videoQuality?.width) || null,
+      height: Number(jsonLd?.height) || Number(jsonLd?.videoQuality?.height) || null,
+    };
+    metadataCache = { at: now, value };
+    return value;
+  }
+
+  function getVideoTitle(video, pageMeta) {
+    const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+    const host = location.hostname.toLowerCase();
+    if (/(^|\.)(x|twitter)\.com$/.test(host)) {
+      const article = video.closest('article') || video.closest('[data-testid="tweet"]');
+      const text = article?.querySelector('[data-testid="tweetText"]')?.textContent;
+      if (clean(text)) return clean(text).slice(0, 200);
+    }
+    if (/(^|\.)youtube\.com$/.test(host)) {
+      const title = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title yt-formatted-string, h1 yt-formatted-string')?.textContent;
+      if (clean(title)) return clean(title).slice(0, 200);
+    }
+    if (/(^|\.)bilibili\.com$/.test(host)) {
+      const title = document.querySelector('h1.video-title, .video-title')?.textContent;
+      if (clean(title)) return clean(title).slice(0, 200);
+    }
+    const figureCaption = video.closest('figure')?.querySelector('figcaption')?.textContent;
+    if (clean(figureCaption)) return clean(figureCaption).slice(0, 200);
+    return pageMeta.title || document.title || location.hostname;
+  }
+
+  function buildSnapshot() {
+    const pageMeta = metadata();
+    const media = [];
+    let opaqueCount = 0;
+    for (const [video, record] of records) {
+      if (!video.isConnected) continue;
+      const sources = collectVideoSources(video);
+      const isBlob = /^blob:/i.test(String(video.currentSrc || video.src || ''));
+      if (isBlob || (video.currentSrc && sources.length === 0)) opaqueCount += 1;
+      if (!sources.length) continue;
+      const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : pageMeta.duration;
+      const width = video.videoWidth > 0 ? video.videoWidth : pageMeta.width;
+      const height = video.videoHeight > 0 ? video.videoHeight : pageMeta.height;
+      const poster = /^https?:/i.test(String(video.poster || '')) ? video.poster : pageMeta.poster;
+      const title = getVideoTitle(video, pageMeta);
+      sources.forEach((source, index) => media.push({
+        url: source.url, mimeType: source.mimeType, title, poster, duration, width, height, isCurrent: index === 0,
+      }));
+    }
+    return {
+      type: 'content.mediaSnapshot', pageUrl: location.href, pageTitle: pageMeta.title || document.title,
+      pageMeta, media: media.slice(0, 24), opaqueCount,
+    };
+  }
+
+  async function sendSnapshot(force) {
+    const snapshot = buildSnapshot();
+    const fingerprint = JSON.stringify(snapshot);
+    if (!force && fingerprint === lastSnapshot) return;
+    lastSnapshot = fingerprint;
+    await send(snapshot);
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

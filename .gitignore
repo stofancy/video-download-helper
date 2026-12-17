@@ -1,0 +1,32 @@
+# Dependencies and local caches
+node_modules/
+.npm/
+.pnpm-store/
+coverage/
+*.log
+.DS_Store
+Thumbs.db
+
+# Generated release artifacts (published via GitHub Releases, not committed)
+dist/
+
+# Local browser/test profiles
+.chrome-profile*/
+playwright-report/
+test-results/
+
+# Secrets and signing material
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crx
+*.p12
+*.pfx
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*~

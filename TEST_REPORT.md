@@ -1,0 +1,147 @@
+# 验证报告
+
+日期：2026-12-15 初测；2026-12-17 复审并重跑。
+环境：WSL Ubuntu；Node v25.7.0；ffmpeg / ffprobe 7.0.2。原自动化套件使用 Linux Chrome for Testing 159.0.8154.6（Playwright chromium-1255）；复审另在 Windows 的 **Chrome for Testing 159.0.8154.6** 独立配置里做了一次真实安装后验收。
+
+> 所有测试文件、测试页面和短视频夹具均在仓库内生成。端到端测试只启动临时 Chrome 配置文件与 `127.0.0.1` 随机端口，不接触用户浏览器配置。
+
+## 1. 结果总览
+
+| 套件 | 命令 | 结果 |
+| --- | --- | --- |
+| 单元测试 | `npm test` | **16 / 16 通过** |
+| 真实 Chromium 扩展端到端 | `node tests/e2e/run.mjs` | **13 / 13 通过**，约 19 秒 |
+| Chrome 真实保存位置检查 | `node tests/e2e/filename-check.mjs` | **通过** |
+| 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播 |
+| Windows 已安装扩展冒烟（额外） | `VDH_CDP=… VDH_DOWNLOAD_DIR_WSL=… npm run test:installed` | **通过**：直链 / HLS 180p / DASH 分离轨均落盘；额外复现并覆盖了全新配置首次下载超时的重试路径（§3.4） |
+
+端到端全程：**无未捕获的扩展页面异常，无 service worker 未处理错误**。
+
+## 2. 单元测试（16）
+
+`node --test tests/unit/*.test.mjs`
+
+覆盖内容：
+
+- 文件名安全：去除路径分隔符/非法字符/双向控制字符、Windows 保留名、长度限制、中文与全角标点规范化；
+- 目录安全：`../../etc/passwd` 降为 `etc/passwd`、最多三层、不能绝对路径；
+- 文件名模板：`{title}` `{quality}` `{domain}` `{date}`、未知占位符保留、非法输入回退、域名去 `www.`；
+- 设置规范化：未知字段丢弃、值域/默认、模板长度、画质偏好；
+- 媒体分类：直链扩展/MIME、只收完整 `media/dom/main_frame` 而不收 XHR `.mp4` 分片、`.ts/.m4s` 拒绝、HLS/DASH MIME、`googlevideo` 过滤、blob/javascript 拒绝；
+- 扩展名选择与画质变体排序、最佳/最小选择、live/disabled 过滤；
+- 时长、字节、码率、预计大小、本地时间格式化；
+- Content-Disposition（含 `filename*` UTF-8）解析；
+- MPD 解析（使用 `@xmldom/xmldom` 的 DOM 实现）：生成夹具、ISO 时长、帧率、字节范围；`$Number%04d$` / `$RepresentationID$` / `$Bandwidth$` / `$Time$` / `$$` 展开；SegmentTemplate duration、startNumber、presentationTimeOffset；SegmentTimeline repeat / r=-1；SegmentList + 嵌套 BaseURL + range；SegmentBase/单文件；多 Period 结构；dynamic 类型；非 MPD 报错。
+
+## 3. 端到端测试（13）：真实 Chrome 中的用户路径
+
+测试基础设施：[`tests/e2e/harness.mjs`](tests/e2e/harness.mjs) 以 `--headless=new` 启动临时 Chrome，再经 CDP 连接，加载 [`extension/`](extension/)，真实运行 service worker、offscreen 文档和内容脚本。测试服务器 [`tests/e2e/server.mjs`](tests/e2e/server.mjs) 支持 Range 请求与可控延迟（只在测试内）。
+
+| # | 场景 | 验证内容与独立证据 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 直链页面悬浮按钮 | 悬停 640×360 `<video>` 后按钮可见；真实点击；任务 `completed`；实际文件 775,369 字节；ffprobe：H.264 640×360 + AAC，3.000 s；默认文件名 `Video Download Helper/山野与落日 · 第一集.mp4` | ✅ |
+| 2 | 弹窗直链与下载记录 | 卡片标题/封面/MP4/640×360/0:03/757 KB 正确；点击「保存视频」自动切到下载记录，任务卡从进度变为已完成，展示「打开文件 / 位置 / 再次下载 / 移除」 | ✅ |
+| 3 | HLS 两档画质，选 180p | 页面拉取主清单及两个子清单后，角标仍为 1（子清单被折叠）；打开画质面板得到 360p / 180p、2.1 Mbps / 310 Kbps、H.264 + AAC、≈765 KB / ≈114 KB；保存 180p 后 ffprobe：**320×180**、H.264 + AAC、119,121 字节；服务器请求日志确认下载了 `lo/seg_001.ts` 而**没有**请求 `hi/seg_001.ts` | ✅ |
+| 4 | HLS 默认最佳画质 | 点击主按钮「下载最佳画质」；任务自动选择 `hls:1`，完成时写回 `variantLabel=360p`；ffprobe：**640×360**、H.264 + AAC；下载 360p 分片 | ✅ |
+| 5 | HLS 独立音轨组 | 主清单通过 `EXT-X-MEDIA` 引用独立音频清单，与视频清单一起加载但折叠为 1 个候选；合并选中文档视频+配对音轨；ffprobe：640×360、H.264 + AAC；服务器请求日志同时出现 `video/seg_001.ts` 与 `audio/seg_001.ts` | ✅ |
+| 6 | HLS AES-128 | 使用标准 `EXT-X-KEY:METHOD=AES-128,URI=…` 加密舱具；从本机请求公开 `key.bin`，成功解密并输出 640×360/H.264+AAC/3 s MP4；密钥文件与全部分片均来自 `127.0.0.1` | ✅ |
+| 7 | DASH 分离音视频 | 页面加载 `manifest.mpd`；弹窗列出 360p / H.264+AAC / ≈753 KB；下载 SegmentTemplate + SegmentTimeline 的 init 与分片（视频轨 + 音频轨）；ffprobe：640×360、H.264 + AAC、3.000 s、773,643 字节；确认请求了 `init-stream0/1.m4s` 与 `chunk-stream0/1-00001.m4s` | ✅ |
+| 8 | 仅 blob: 边界 | 页面用 XHR 下载完整 MP4 后赋给 `<video>` 为 blob；无候选、角标为空、悬停不显示悬浮按钮；弹窗空状态标题「检测到视频，但还没有可保存的流」，提示「1 个 blob: 视频」；截图 | ✅ |
+| 9 | 空状态与无效标签 | 无视频页面：0 卡片、0 候选、无 blob 提示；显式不存在的 tabId：显示「读取当前页面失败」，后台不再抛未处理异常 | ✅ |
+| 10 | 设置持久化与生效 | 填 `Clips/2026`、模板 `{title} · {quality}`，预览 `Clips/2026/山野与落日 · 第一集 · 1080p.mp4`；点击 token 可插入变量；关闭悬浮按钮、选最小画质、保存；storage 中值正确；已有页面 storage.onChanged 后悬浮按钮消失；新 HLS 弹窗主按钮变为「下载最小画质」；生成浅/深设置页截图 | ✅ |
+| 11 | 取消、重试与真实画质命名 | 服务端把 `/media/dash/` 每个请求延迟 650ms；启动 DASH 任务，点击「取消」→ 任务终态 `canceled`；取消延迟，点「重试」→ 新任务 `completed`；ffprobe 640×360 H.264+AAC；真实画质写入文件名：`Clips/2026/DASH 分离轨示例 · 夏夜列车 · 360p.mp4`（`source.variantId=dash:0`、`variantLabel=360p`） | ✅ |
+| 12 | 恢复默认、深色弹窗、清理历史 | 设置页恢复默认并保存：storage 回到默认值，预览 `Video Download Helper/山野与落日 · 第一集.mp4`；深色弹窗截图正常显示卡片；下载记录页点击「清除已完成」后 jobs 为空；已下载文件仍在磁盘，确认清理只动扩展历史 | ✅ |
+| 13 | 全程未捕获扩展页面异常 | `pageErrors` 断言为空 | ✅ |
+
+### 3.1 真实 Chrome 保存位置检查
+
+`node tests/e2e/filename-check.mjs` 用独立临时 Chrome + 原始 CDP 驱动（不使用 Playwright 的下载拦截），通过 Chrome 默认下载目录偏好设置验证实际写入：
+
+```text
+PASS real Chrome download destination: Video Download Helper/山野与落日 · 第一集.mp4 (775369 bytes, 3.000000s)
+```
+
+这补足了 Playwright/CDP 下载测试目录的局限：主端到端套件为便于收集文件使用 CDP 的 `Browser.setDownloadBehavior`，不保留目录层级；而该检查确认了 **Chrome 在实际用户路径下会按扩展提供的文件名和子目录保存**。它同时用 ffprobe 验证命名产物是 H.264 640×360 + AAC / 3.000 s。
+
+### 3.2 端到端测试发现并修复的真实问题
+
+- offscreen 入口模块的 vendor 相对路径错误 → `engine.inspect` 连接失败；修复为 `../../vendor/mediabunny.mjs`，并加启动 ping 握手；
+- HLS 多画质下，MediaBunny 默认只处理 primary 轨，选低画质时 0 个输出轨 → `tracks:'all'` + 精准匹配变体/配对音轨；测试证明切换 180p 后实际输出 320×180；
+- HLS 估计码率重复累加音频导致 360p 显示 4.18 Mbps、180p 显示 2.1 Mbps → 使用变体自身 BANDWIDTH，修正为 2.1 Mbps / 310 Kbps；
+- 弹窗卡片的复制/移除图标在 420px 宽度下被裁切 → 移到右上角工具区并自动换行标题；
+- 卡片入场动画导致快速截图时卡片暂时不可见 → 改为纯位移、不改变可见性；
+- blob-only 空状态步骤过多导致「重新扫描」按钮被底部遮挡 → opaque 状态隐藏通用步骤并允许滚动；
+- 关闭标签页时后台因 `chrome.tabs.get` 抛错污染控制台 → 返回结构化 `NO_TAB`，测试结束无未处理错误。
+- **2026-12-17 复审发现 1：全新 Windows Chrome for Testing 配置偶尔永久丢失首次下载调用。** 用包装器仅记录而不改变参数，观察到 `chrome.downloads.download` 已被调用但回调从未触发、`chrome.downloads.search` 里也没有对应 item；在全新配置上直接调用 Promise 版 API 也出现 3/4 次超时，几次成功则立即完成，因此不是本扩展回调封装独有的问题。修复采用面向用户的防护：非 `saveAs` 调用 8 秒未获 Chrome 接受就终结为失败任务（`DOWNLOAD_START_TIMEOUT` /「浏览器未接受下载请求，请重试。」），不再让 UI 永远停在「正在加入…」；真实 popup 点击「重试」后同环境立即成功。**未在长期使用的正式版 Chrome 主配置复现，不能把该环境现象推广为所有正式版问题。**
+- **复审发现 2：启动任务虽然已在代码里 await，但事件生命周期不够显式。** `enqueueJob` 改为 await 下载真正被 Chrome 接受（或 offscreen 接受任务）；`engine.*` 事件处理通过 `return true` + 明确回执保持 MV3 消息通道，让落盘与 `chrome.downloads.download` 处理处于同一生命周期。此项是并发/生命周期加固，不能单独解释发现 1 的浏览器回调丢失。
+- **复审发现 3：DASH 的 30 秒超时原先只覆盖到响应头。** `fetchWithTimeout` 在 `fetch()` resolve 后即清定时器，随后 `response.text()/arrayBuffer()` 若卡住可以无限等待。重构为 `withFetchTimeout`：定时器覆盖响应体读取，并区分外层取消、超时、其他网络错误。**此分支尚无自动化回归夹具**，由静态审查与代码语法/全套件回归覆盖。
+
+### 3.3 测试截图
+
+由端到端测试直接生成：
+
+- [popup-media-light.png](docs/screenshots/popup-media-light.png)、[popup-media-dark.png](docs/screenshots/popup-media-dark.png)
+- [popup-quality-tray.png](docs/screenshots/popup-quality-tray.png)、[popup-dash-quality.png](docs/screenshots/popup-dash-quality.png)
+- [popup-jobs-light.png](docs/screenshots/popup-jobs-light.png)
+- [popup-blob-boundary.png](docs/screenshots/popup-blob-boundary.png)、[popup-empty.png](docs/screenshots/popup-empty.png)
+- [options-light.png](docs/screenshots/options-light.png)、[options-dark.png](docs/screenshots/options-dark.png)
+- [overlay-hover.png](docs/screenshots/overlay-hover.png)、[overlay-saved.png](docs/screenshots/overlay-saved.png)
+
+### 3.4 安装后的真实 Windows Chrome 验收（2026-12-17 复审补充）
+
+**安装方式与边界。** 正式版 Chrome 158（机器上用户日常浏览器）从 137+ 逐步限制、142+ 停用 `--load-extension`：独立配置实测没有加载本扩展，也没有改动用户的日常 Chrome 配置。随后从官方 Chrome for Testing 下载 Windows x64 159.0.8154.6，复制生产 `extension/` 到 Windows 本地目录，在专用的 `cft-profile` 中加载。该浏览器是本任务自己的可见测试窗口，`chrome://extensions` 的 `developerPrivate.getExtensionsInfo` 返回：
+
+```text
+name: Video Download Helper    state: ENABLED    location: UNPACKED
+manifestErrors: 0               runtimeErrors: 0
+```
+
+截图为 [chrome-windows-extensions-installed.png](docs/screenshots/chrome-windows-extensions-installed.png)。
+
+**驱动方式。** 使用不注入任何下载拦截的原始 CDP 脚本 [installed-chrome-smoke.mjs](tests/e2e/installed-chrome-smoke.mjs)。测试下载目录显式指定为 `C:\Users\ztmdsbt\AppData\Local\VDH-ChromeTest\downloads`（由临时测试配置的下载目录偏好控制），不写默认用户下载目录。测试夹具仍全部在 `127.0.0.1` 随机端口。
+
+| 验收项 | 结果 | 落盘与独立验证 |
+| --- | --- | --- |
+| 扩展安装/运行状态 | ✅ | ENABLED / UNPACKED；0 manifest/runtime errors |
+| 直链：真实悬浮按钮 | ✅ | 任务 `completed`；Windows 实际路径 `…\downloads\Video Download Helper\山野与落日 · 第一集.mp4`；775,369 B；ffprobe H.264 640×360 + AAC，3 s |
+| HLS：真实 420×600 popup 展开画质并点 180p | ✅ | 2 个变体可见；保存 `hls:2` → `variantLabel=180p`；实际 `…\HLS 多画质示例 · 海边小镇.mp4`；119,121 B；ffprobe H.264 320×180 + AAC，3 s；断言未请求 360p 后续分片 |
+| DASH：真实 popup 点「下载最佳画质」 | ✅ | 实际 `…\DASH 分离轨示例 · 夏夜列车.mp4`；773,643 B；ffprobe H.264 640×360 + AAC，3 s |
+| 冷启动首次下载丢失的恢复 | ✅（手动故障路径） | 全新配置第一击：8 秒后任务为 `failed / DOWNLOAD_START_TIMEOUT`，popup 显示明确错误与「重试」；点击「重试」创建新任务并 `completed`，落盘 775,369 B 可播放。随后同一配置独立全量重跑三项均一次通过。 |
+
+实际 popup 渲染：[chrome-windows-popup-hls.png](docs/screenshots/chrome-windows-popup-hls.png)、[chrome-windows-popup-jobs.png](docs/screenshots/chrome-windows-popup-jobs.png)。
+
+**还没证明：** 该 Windows 验收只覆盖本地夹具的直链/HLS/DASH，不等于真实站点（尤其 X）在 Windows 上的兼容性；仍通过打开扩展 popup 页面（带 tabId）驱动而非系统鼠标点击工具栏图标；没有验证正式版 Chrome 158 主配置手动点「加载已解压的扩展程序」的 GUI 流程（Computer Use 对该应用的授权请求超时，未绕过）。测试期间 Chrome 曾短暂把探测文件写入真实 `D:\ztmdsbt\Downloads`；已按创建的精确文件名清理并确认无残留，未动用户原有文件。
+
+## 4. 产物验证口径
+
+- 所有输出文件都从 Chrome 下载实际写入的 `savedPath` 读取，而不是内存中的预期；
+- ffprobe 要求 `streams` 同时包含 `h264` 视频与 `aac` 音频，宽度/高度与所选画质完全一致，时长与源 3 秒相差 <0.08 秒；
+- HLS 低画质额外断言实际文件大小 <150 KB，并检查 HTTP 访问日志确认未下载未选变体的后续分片；
+- DASH 额外断言文件 >700 KB 并确认 init/音频与视频分片均被请求；
+- 取消后检查任务终态 `canceled`，重试后检查新任务（不同 id）`completed` 及产物；
+- 历史清理后检查 storage 中 jobs 为空、磁盘文件仍存在；
+- 真实保存路径检查不经过测试框架的下载目录重定向，直接读取下载目录。
+
+## 5. 真实公网媒体探测（非确定性，不计入 13 条）
+
+以下探测通过同一个扩展（相同后台/offscreen 引擎）发起，仅用于验证标准清单在真实网络中的可用性。公网地址与内容可能在将来变化；测试套件不依赖公网。
+
+| 探测 | 结果 |
+| --- | --- |
+| Mux HLS 主清单 `https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8` | `media.inspect ok`；5 个画质档：1080p/6.22 Mbps、720p/2.15 Mbps、480p/0.84 Mbps、288p/0.46 Mbps、184p/0.25 Mbps；时长 634.567 s |
+| Akamai DASH `https://dash.akamaized.net/akamai/bbb_30fps/bbb_30fps.mpd` | `media.inspect ok`；10 个视频档（最高 3840×2160/15 Mbps，最低 320×180/0.32 Mbps），30 fps，时长 634.566 s |
+| Mux `test_001/stream.m3u8` 完整下载 | 选择最低档 416×234（H.264+AAC，清单时长 510 s）；任务 `completed`，耗时约 89.75 s；输出 **9,184,931 字节**；ffprobe：格式 duration **510.000000 s**，H.264 416×234 + AAC；实际文件由 Chrome 写入测试临时目录 |
+
+真实网络全流程只有 HLS 完成了一次完整下载；DASH 的真实网络只做了清单读取（完整合并由本地 DASH 夹具验证）。
+
+## 6. 未覆盖 / 未证明的事项
+
+- 未做真实 Chrome Web Store 上传审核；未在 macOS 验证；Windows 已补做 Chrome for Testing 159 的已安装扩展冒烟（§3.4），但未在正式版 Chrome 158 用户主配置完成手动安装流程；
+- 未测试真实站点的登录态/付费内容/Referer 保护链接；对这类站点链接可能失败，不属于「已验证成功」；
+- 新加的 DASH 响应体超时没有自动化回归测试；下载看门狗只在 Windows CFT 全新配置的实测中触发过，Linux 自动化套件无法稳定复现该环境现象；
+- 未测试 YouTube、DRM、直播、多 Period DASH 的完整失败端到端（代码有显式拒绝/提示，部分单元未覆盖网络失败分支）；
+- HLS fMP4 读取器由 MediaBunny 提供，但自动化夹具只覆盖 TS 分片与 AES-128 TS；DASH SegmentList/SegmentBase 目前是解析级单测，未各自做完整下载端到端；
+- 未实测超大文件导致的内存上限与崩溃恢复；已知整个成片驻留内存；
+- 跨 service worker 重启恢复只在代码路径中实现，并由启动同步逻辑审查；自动化未强制杀死运行中的 service worker 做故障注入；
+- **代码审查发现、本次未修**：若 service worker 恰在 `engine.completed` 已落盘 Blob、但 `chrome.downloads.download` 尚未取得 downloadId 之间退避/重启，`reconcileJobsOnStartup` 会把仍在 offscreen `blobs` 中的任务也标为 `INTERRUPTED` 并释放结果，而不是用现成 Blob 继续保存。窗口很窄，但属于可改进的可靠性洞。
+- 真正用户从工具栏点击 action popup 的窗口挂载方式未由 Playwright 驱动（Playwright 无法点击浏览器工具栏）；测试将同一 popup 页面作为扩展页在真实 Chrome 中加载并绑定目标 tabId，所有页面/消息/下载路径一致。`page.getState` 的 active-tab 解析与 popup 页面预览回退均在共享后台代码中。

@@ -1,0 +1,612 @@
+import {
+  ACTIVE_STATUSES, DEFAULT_SETTINGS, MEDIA_KIND, STORAGE_KEYS, TERMINAL_STATUSES,
+} from '../shared/constants.js';
+import { normalizeSettings } from '../shared/settings.js';
+import {
+  chooseExtension, hostnameOf, normalizeHttpUrl, variantLabel as makeVariantLabel,
+} from '../shared/media.js';
+import { buildDownloadPath, sanitizeFilename } from '../shared/naming.js';
+import {
+  closeOffscreenIfIdle, engineCancel, engineGetState, engineInspect, engineRelease, engineStart, hasOffscreenDocument,
+} from './engine-bridge.js';
+import {
+  dismissCandidate, getInspectResult, getMergedCandidates, getOpaqueCount, handleTabRemoved,
+  registerWebRequestListeners, setDomSnapshot, setInspectResult, setRegistryChangeHandler,
+} from './tab-registry.js';
+import {
+  addJob, clearFinishedJobs, flushJobStore, getJob, getJobsInternal, initJobStore, listPublicJobs, newJobId, publicJob,
+  removeJob, updateJob,
+} from './job-store.js';
+
+const ready = initJobStore().then(async () => { await reconcileJobsOnStartup(); });
+let inspectingCount = 0;
+let offscreenCloseTimer = null;
+let jobsBroadcastTimer = null;
+const tabChangeTimers = new Map();
+const syncingDownloads = new Set();
+
+function delay(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+function emitJobsSoon() {
+  if (jobsBroadcastTimer) return;
+  jobsBroadcastTimer = setTimeout(() => {
+    jobsBroadcastTimer = null;
+    chrome.runtime.sendMessage({ type: 'background.jobsChanged', jobs: listPublicJobs() }).catch(() => {});
+  }, 70);
+}
+function emitJobsNow() {
+  if (jobsBroadcastTimer) { clearTimeout(jobsBroadcastTimer); jobsBroadcastTimer = null; }
+  chrome.runtime.sendMessage({ type: 'background.jobsChanged', jobs: listPublicJobs() }).catch(() => {});
+}
+function scheduleTabChange(tabId) {
+  if (tabChangeTimers.has(tabId)) return;
+  tabChangeTimers.set(tabId, setTimeout(async () => {
+    tabChangeTimers.delete(tabId);
+    try {
+      await updateBadge(tabId);
+      chrome.runtime.sendMessage({ type: 'background.tabChanged', tabId }).catch(() => {});
+    } catch { /* tab may be gone */ }
+  }, 150));
+}
+setRegistryChangeHandler((tabId) => scheduleTabChange(tabId));
+registerWebRequestListeners();
+
+async function updateBadge(tabId) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!normalizeHttpUrl(tab.url)) { await chrome.action.setBadgeText({ tabId, text: '' }); return; }
+    const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' });
+    const count = candidates.length;
+    await chrome.action.setBadgeText({ tabId, text: count ? (count > 99 ? '99+' : String(count)) : '' });
+    await chrome.action.setBadgeBackgroundColor({ tabId, color: '#e65324' });
+  } catch { try { await chrome.action.setBadgeText({ tabId, text: '' }); } catch { /* noop */ } }
+}
+
+async function getSettings() {
+  try {
+    const raw = await chrome.storage.local.get(STORAGE_KEYS.settings);
+    return normalizeSettings(raw?.[STORAGE_KEYS.settings] || {});
+  } catch { return normalizeSettings({}); }
+}
+async function saveSettings(input) {
+  const settings = normalizeSettings(input);
+  await chrome.storage.local.set({ [STORAGE_KEYS.settings]: settings });
+  return settings;
+}
+
+function isExtensionPage(url) { return String(url || '').startsWith(chrome.runtime.getURL('')); }
+
+async function resolveTargetTab(message, sender) {
+  if (Number.isInteger(message?.tabId)) { try { return await chrome.tabs.get(message.tabId); } catch { return null; } }
+  if (sender?.tab && !isExtensionPage(sender.tab.url)) return sender.tab;
+  const [focused] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (focused && !isExtensionPage(focused.url)) return focused;
+  // Previewing the popup as a normal tab: pick the most recently used web tab.
+  if (sender?.tab && isExtensionPage(sender.tab.url)) {
+    const tabs = (await chrome.tabs.query({ currentWindow: true })).filter((tab) => normalizeHttpUrl(tab.url));
+    tabs.sort((a, b) => (Number(b.lastAccessed) || 0) - (Number(a.lastAccessed) || 0));
+    if (tabs[0]) return tabs[0];
+  }
+  return focused || null;
+}
+
+async function getStateForTab(tabId) {
+  let tab;
+  try { tab = await chrome.tabs.get(tabId); } catch { return { ok: false, error: { code: 'NO_TAB', message: '当前标签页已关闭或不可用。' } }; }
+  const settings = await getSettings();
+  const page = {
+    id: tab.id, title: tab.title || '当前页面', url: tab.url || '', host: hostnameOf(tab.url || ''),
+    favIconUrl: /^https?:/i.test(tab.favIconUrl || '') ? tab.favIconUrl : null,
+  };
+  if (!normalizeHttpUrl(tab.url)) return { ok: true, supported: false, page, candidates: [], settings };
+  const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' });
+  const opaqueCount = await getOpaqueCount(tabId);
+  return { ok: true, supported: true, page, candidates, opaqueCount, settings };
+}
+
+async function rescanTab(tabId) {
+  try { await chrome.tabs.sendMessage(tabId, { type: 'content.rescan' }); } catch { /* page may be restricted */ }
+  await delay(160);
+}
+
+async function inspectMedia(tabId, url) {
+  const safeUrl = normalizeHttpUrl(url);
+  if (!safeUrl) return { ok: false, error: { code: 'INVALID_URL', message: '视频链接无效。' } };
+  const tab = await chrome.tabs.get(tabId);
+  const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' });
+  const candidate = candidates.find((item) => item.url === safeUrl);
+  if (!candidate) return { ok: false, error: { code: 'NOT_FOUND', message: '此视频已不在当前页面。' } };
+  if (candidate.kind === MEDIA_KIND.DIRECT) return { ok: false, error: { code: 'NOT_STREAM', message: '直链视频无需分析画质。' } };
+  const cached = await getInspectResult(tabId, safeUrl);
+  if (cached?.ok) return { ok: true, cached: true, variants: cached.variants || [], duration: cached.duration ?? null };
+  if (cached && !cached.ok && Date.now() - (cached.at || 0) < 12_000) return { ok: false, error: cached.error || { code: 'INSPECT_FAILED', message: '无法读取画质。' } };
+  keepEngineAlive(); inspectingCount += 1;
+  let result;
+  try {
+    const response = await engineInspect(safeUrl, candidate.kind);
+    result = { ok: true, kind: response.kind || candidate.kind, variants: Array.isArray(response.variants) ? response.variants : [], duration: response.duration ?? null };
+  } catch (error) {
+    result = { ok: false, error: { code: error?.code || 'INSPECT_FAILED', message: publicErrorMessage(error, '无法读取可用画质。') } };
+  } finally { inspectingCount -= 1; }
+  await setInspectResult(tabId, safeUrl, result);
+  if (result.ok) {
+    // Refresh the tab so popup and other frames see the new quality list.
+    scheduleTabChange(tabId);
+  }
+  scheduleEngineClose(1800);
+  return result;
+}
+
+function keepEngineAlive() {
+  if (offscreenCloseTimer) { clearTimeout(offscreenCloseTimer); offscreenCloseTimer = null; }
+}
+function scheduleEngineClose(delayMs = 1800) {
+  keepEngineAlive();
+  offscreenCloseTimer = setTimeout(async () => {
+    offscreenCloseTimer = null;
+    if (inspectingCount > 0) return;
+    if (getJobsInternal().some((job) => ACTIVE_STATUSES.includes(job.status) && job.kind !== MEDIA_KIND.DIRECT)) return;
+    await closeOffscreenIfIdle().catch(() => {});
+  }, delayMs);
+}
+
+function publicErrorMessage(error, fallback) {
+  const message = String(error?.message || '').trim();
+  if (!message || message === 'OFFSCREEN_TIMEOUT' || message === 'OFFSCREEN_NO_RESPONSE') return fallback;
+  return message.slice(0, 220);
+}
+
+function qualityShort(variant, preference = 'best') {
+  if (variant?.height) return `${Math.round(Number(variant.height))}p`;
+  if (variant?.label) return String(variant.label).slice(0, 24);
+  return preference === 'smallest' ? 'small' : 'best';
+}
+
+function createJobFromParams(params) {
+  const settings = params.settings;
+  const preference = params.preference || settings.preferredQuality || 'best';
+  const safeTitle = sanitizeFilename(params.title || 'video', 'video', 140);
+  const ext = params.ext || chooseExtension({ kind: params.kind, url: params.url, mimeType: params.mimeType, fileName: params.fileName });
+  const domain = hostnameOf(params.pageUrl || params.url);
+  const q = params.qualityShort || (preference === 'smallest' ? 'small' : 'best');
+  const filename = buildDownloadPath({ title: safeTitle, ext, template: settings.filenameTemplate, folder: settings.downloadFolder, quality: q, domain });
+  const timestamp = Date.now();
+  return {
+    id: newJobId(), createdAt: timestamp, updatedAt: timestamp, title: safeTitle, kind: params.kind,
+    status: 'queued', progress: 0, bytesReceived: 0, totalBytes: Number(params.size) || 0, filename, savedPath: null,
+    ext, mimeType: params.kind === MEDIA_KIND.DIRECT ? (params.mimeType || null) : 'video/mp4',
+    source: {
+      url: params.url, variantId: params.variantId || null, variantLabel: params.variantLabel || null,
+      pageUrl: params.pageUrl || null,
+    },
+    siteHost: domain, tabId: Number.isInteger(params.tabId) ? params.tabId : null,
+    preference, askWhereToSave: settings.askWhereToSave === true, template: settings.filenameTemplate, folder: settings.downloadFolder, downloadId: null, blobUrl: null,
+    engineAccepted: false, cancelRequested: false, completedAt: null,
+    error: null,
+  };
+}
+
+async function enqueueJob(params) {
+  const job = createJobFromParams(params);
+  addJob(job); emitJobsSoon(); await flushJobStore();
+  try {
+    // Keep the message event alive until Chrome has accepted the download (or
+    // the offscreen engine has accepted the job), so the response describes the
+    // real initial state instead of an orphaned "queued" snapshot.
+    if (job.kind === MEDIA_KIND.DIRECT) await startDirectJob(job);
+    else await startStreamJob(job);
+  } catch (error) {
+    await failJob(job.id, normalizeDownloadException(error));
+  }
+  return publicJob(getJob(job.id) || job);
+}
+
+async function startDownloadFromCandidate(tabId, url, variantId) {
+  const safeUrl = normalizeHttpUrl(url);
+  if (!safeUrl) return { ok: false, error: { code: 'INVALID_URL', message: '视频链接无效。' } };
+  const tab = await chrome.tabs.get(tabId);
+  const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' });
+  const candidate = candidates.find((item) => item.url === safeUrl);
+  if (!candidate) return { ok: false, error: { code: 'NOT_FOUND', message: '此视频已不在当前页面，可能页面已刷新。' } };
+  const settings = await getSettings();
+  let variant = null;
+  if (variantId) {
+    if (candidate.kind === MEDIA_KIND.DIRECT) return { ok: false, error: { code: 'NOT_STREAM', message: '直链视频没有可选画质。' } };
+    if (!new RegExp(`^${candidate.kind}:\\d+$`).test(String(variantId))) return { ok: false, error: { code: 'INVALID_VARIANT', message: '所选画质无效，请重新分析后再试。' } };
+    if (candidate.inspect?.ok) {
+      variant = (candidate.inspect.variants || []).find((item) => item.id === variantId) || null;
+      if (!variant) return { ok: false, error: { code: 'VARIANT_GONE', message: '所选画质已失效，请重新打开画质列表。' } };
+    } else {
+      variant = { id: variantId };
+    }
+  }
+  const job = await enqueueJob({
+    tabId, kind: candidate.kind, url: candidate.url, title: candidate.title || tab.title || '视频',
+    pageUrl: candidate.pageUrl || tab.url, mimeType: candidate.mimeType, fileName: candidate.fileName, size: candidate.size,
+    variantId: variant?.id || null, variantLabel: variant ? makeVariantLabel(variant) : null,
+    qualityShort: variant ? qualityShort(variant, settings.preferredQuality) : undefined,
+    preference: settings.preferredQuality, settings,
+  });
+  return { ok: true, job };
+}
+
+function chromeDownload(options) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      fn(value);
+    };
+    // A headed, freshly created Chrome profile was observed occasionally never
+    // invoking the callback for its first downloads.download call (the item did
+    // not appear in chrome.downloads.search either). Do not leave a persisted
+    // job spinning forever if the browser drops that request. saveAs may wait
+    // indefinitely for a human decision, so only guard non-interactive calls.
+    const timer = options.saveAs === true ? null : setTimeout(() => {
+      finish(reject, Object.assign(new Error('浏览器未接受下载请求，请重试。'), { code: 'DOWNLOAD_START_TIMEOUT' }));
+    }, 8000);
+    try {
+      chrome.downloads.download(options, (id) => {
+        const error = chrome.runtime.lastError;
+        if (error || !Number.isInteger(id)) finish(reject, new Error(error?.message || 'Chrome 无法开始下载'));
+        else finish(resolve, id);
+      });
+    } catch (error) { finish(reject, error); }
+  });
+}
+function chromeCancelDownload(id) {
+  return new Promise((resolve, reject) => {
+    try { chrome.downloads.cancel(id, () => { const error = chrome.runtime.lastError; if (error) reject(new Error(error.message)); else resolve(); }); } catch (error) { reject(error); }
+  });
+}
+
+function chromeDownloadsAction(method, id) {
+  return new Promise((resolve, reject) => {
+    try { chrome.downloads[method](id, () => { const error = chrome.runtime.lastError; if (error) reject(new Error(error.message)); else resolve(); }); } catch (error) { reject(error); }
+  });
+}
+
+async function startDirectJob(job) {
+  const current = getJob(job.id);
+  if (!current || TERMINAL_STATUSES.includes(current.status)) return;
+  updateJob(job.id, { status: 'downloading', progress: 0, error: null });
+  emitJobsSoon();
+  const downloadId = await chromeDownload({ url: job.source.url, filename: job.filename, saveAs: job.askWhereToSave === true, conflictAction: 'uniquify' });
+  const latest = getJob(job.id);
+  if (!latest || TERMINAL_STATUSES.includes(latest.status)) {
+    try { await chromeCancelDownload(downloadId); } catch { /* noop */ }
+    return;
+  }
+  updateJob(job.id, { downloadId, cancelRequested: false }); emitJobsSoon();
+  if (latest.cancelRequested) { try { await chromeCancelDownload(downloadId); } catch { /* noop */ } }
+  await syncDownloadItem(getJob(job.id));
+}
+
+async function startStreamJob(job) {
+  if (!getJob(job.id)) return;
+  keepEngineAlive();
+  updateJob(job.id, { status: 'preparing', progress: 0.01, error: null }); emitJobsSoon();
+  try {
+    await engineStart({
+      id: job.id, kind: job.kind, url: job.source.url, variantId: job.source.variantId || null,
+      preference: job.preference || 'best', title: job.title,
+    });
+    const current = getJob(job.id);
+    if (!current || TERMINAL_STATUSES.includes(current.status)) { await engineCancel(job.id); return; }
+    updateJob(job.id, { engineAccepted: true });
+    if (current.cancelRequested) await engineCancel(job.id);
+  } catch (error) { await failJob(job.id, normalizeDownloadException(error)); }
+  await flushJobStore().catch(() => {});
+}
+
+function downloadErrorMessage(code) {
+  const map = {
+    FILE_NO_SPACE: '磁盘空间不足，无法保存文件。', FILE_ACCESS_DENIED: '无法写入下载目录，请在设置中检查保存位置或更换目录。',
+    FILE_NAME_TOO_LONG: '文件名过长，请缩短文件名模板。', FILE_TOO_LARGE: '文件过大，Chrome 无法保存。',
+    FILE_VIRUS_INFECTED: 'Chrome 安全扫描阻止了此文件。', FILE_TRANSIENT_ERROR: '写入文件时出现临时错误，请重试。',
+    FILE_FAILED: 'Chrome 保存文件失败。', FILE_BLOCKED: 'Chrome 阻止了此下载。',
+    NETWORK_FAILED: '网络错误，下载被中断。', NETWORK_TIMEOUT: '网络超时，下载被中断。', NETWORK_DISCONNECTED: '网络已断开，下载被中断。',
+    SERVER_FAILED: '视频服务器返回错误，链接可能已过期。', SERVER_BAD_CONTENT: '服务器返回的内容不完整。',
+    SERVER_FORBIDDEN: '站点拒绝访问（403），链接可能已过期，或需要从原页面重新播放。',
+    SERVER_UNAUTHORIZED: '站点要求登录或授权，链接可能已过期。', SERVER_CERT_PROBLEM: '视频服务器的 HTTPS 证书有问题。',
+    USER_SHUTDOWN: '浏览器关闭，下载中断。', CRASH: '下载过程崩溃，任务中断。',
+  };
+  return map[code] || `Chrome 下载中断（${String(code || 'UNKNOWN').slice(0, 48)}）`;
+}
+
+function normalizeDownloadException(error) {
+  const raw = String(error?.message || error || '下载失败');
+  if (/Invalid filename|filename/i.test(raw)) return { code: 'INVALID_FILENAME', message: '文件名或保存目录无效，请在设置中修改。' };
+  if (/Invalid URL|url/i.test(raw) && /invalid/i.test(raw)) return { code: 'INVALID_URL', message: '视频链接无效。' };
+  if (error?.code) return { code: error.code, message: publicErrorMessage(error, '下载失败') };
+  if (/network|failed to fetch/i.test(raw)) return { code: 'NETWORK_ERROR', message: '网络请求失败，请检查网络后重试。' };
+  return { code: 'DOWNLOAD_START_FAILED', message: `无法开始下载：${raw.slice(0, 120)}` };
+}
+
+async function failJob(jobId, error) {
+  const job = getJob(jobId); if (!job || TERMINAL_STATUSES.includes(job.status)) return;
+  const normalized = {
+    code: String(error?.code || 'FAILED').slice(0, 64),
+    message: String(error?.message || '下载失败').slice(0, 260),
+  };
+  updateJob(jobId, { status: 'failed', error: normalized, cancelRequested: false });
+  if (job.blobUrl) { await engineRelease(jobId); updateJob(jobId, { blobUrl: null }); }
+  await flushJobStore().catch(() => {}); emitJobsNow(); scheduleEngineClose(1600);
+}
+
+async function markJobCanceled(jobId) {
+  const job = getJob(jobId); if (!job || TERMINAL_STATUSES.includes(job.status)) return;
+  updateJob(jobId, { status: 'canceled', error: null, cancelRequested: false, engineAccepted: false });
+  if (job.blobUrl) { await engineRelease(jobId); updateJob(jobId, { blobUrl: null }); }
+  await flushJobStore().catch(() => {}); emitJobsNow(); scheduleEngineClose(1600);
+}
+
+async function syncDownloadItem(job) {
+  if (!job?.downloadId || syncingDownloads.has(job.id)) return;
+  syncingDownloads.add(job.id);
+  try {
+    const [item] = await chrome.downloads.search({ id: job.downloadId });
+    if (!item) { await failJob(job.id, { code: 'DOWNLOAD_MISSING', message: '找不到浏览器下载记录，可能已被移除。' }); return; }
+    const current = getJob(job.id); if (!current || TERMINAL_STATUSES.includes(current.status)) return;
+    const bytesReceived = Number(item.bytesReceived) || 0; const totalBytes = Number(item.totalBytes) || Number(item.fileSize) || 0;
+    if (item.state === 'complete') {
+      const fileSize = Number(item.fileSize) || Number(item.bytesReceived) || totalBytes;
+      const completedAt = item.endTime ? Date.parse(item.endTime) || Date.now() : Date.now();
+      updateJob(job.id, {
+        status: 'completed', progress: 1, bytesReceived: fileSize || bytesReceived, totalBytes: fileSize || totalBytes,
+        savedPath: item.filename || null, completedAt, error: null, cancelRequested: false, engineAccepted: false,
+      });
+      const updated = getJob(job.id);
+      if (updated?.blobUrl) { updateJob(job.id, { blobUrl: null }); await engineRelease(job.id); }
+      await flushJobStore().catch(() => {}); emitJobsNow(); scheduleEngineClose(1600); return;
+    }
+    if (item.state === 'interrupted') {
+      const code = String(item.error || 'INTERRUPTED');
+      if (code === 'USER_CANCELED') await markJobCanceled(job.id);
+      else await failJob(job.id, { code, message: downloadErrorMessage(code) });
+      return;
+    }
+    if (current.kind === MEDIA_KIND.DIRECT) {
+      updateJob(job.id, { status: 'downloading', bytesReceived, totalBytes, progress: totalBytes > 0 ? Math.min(0.995, bytesReceived / totalBytes) : null });
+    } else {
+      updateJob(job.id, { status: 'saving', bytesReceived, totalBytes, progress: totalBytes > 0 ? 0.98 + 0.02 * Math.min(1, bytesReceived / totalBytes) : 0.985 });
+    }
+    emitJobsSoon();
+  } catch (error) {
+    await failJob(job.id, { code: 'DOWNLOAD_SYNC_FAILED', message: `无法读取下载进度：${String(error?.message || error).slice(0, 100)}` });
+  } finally { syncingDownloads.delete(job.id); }
+}
+
+async function handleEngineProgress(message) {
+  const job = getJob(message.jobId); if (!job || TERMINAL_STATUSES.includes(job.status)) return;
+  const stage = message.stage === 'downloading' ? 'downloading' : message.stage === 'preparing' ? 'preparing' : 'processing';
+  const progress = Number.isFinite(Number(message.progress)) ? Math.max(0, Math.min(0.98, Number(message.progress))) : job.progress;
+  updateJob(job.id, { status: stage, progress, error: null });
+  emitJobsSoon();
+}
+
+async function handleEngineCompleted(message) {
+  const job = getJob(message.jobId);
+  if (!job) return;
+  if (TERMINAL_STATUSES.includes(job.status)) { await engineRelease(job.id); scheduleEngineClose(500); return; }
+  const safeBlobUrl = typeof message.blobUrl === 'string' && message.blobUrl.startsWith('blob:chrome-extension://') ? message.blobUrl : null;
+  if (!safeBlobUrl) { await failJob(job.id, { code: 'ENGINE_BAD_OUTPUT', message: '本地合并未返回可保存的文件。' }); return; }
+  updateJob(job.id, { blobUrl: safeBlobUrl, status: 'saving', progress: 0.98, totalBytes: Number(message.byteLength) || Number(job.totalBytes) || 0, mimeType: message.mimeType || job.mimeType || 'video/mp4' });
+  // Auto-selected stream jobs only learn their actual height here. Rewrite {quality} in the filename now, before Chrome sees it.
+  const quality = message.quality && typeof message.quality === 'object' ? message.quality : null;
+  const currentJob = getJob(job.id);
+  if (quality?.id && currentJob && !currentJob.source.variantId) {
+    const height = Number(quality.height) || 0;
+    const patch = { source: { ...currentJob.source, variantId: String(quality.id), variantLabel: height > 0 ? `${Math.round(height)}p` : currentJob.source.variantLabel } };
+    if (height > 0) patch.filename = buildDownloadPath({ title: currentJob.title, ext: currentJob.ext, template: currentJob.template, folder: currentJob.folder, quality: `${Math.round(height)}p`, domain: currentJob.siteHost, now: new Date(currentJob.createdAt) });
+    updateJob(job.id, patch);
+  }
+  emitJobsSoon(); await flushJobStore().catch(() => {});
+  try {
+    const finalizedJob = getJob(job.id) || job;
+    const downloadId = await chromeDownload({ url: safeBlobUrl, filename: finalizedJob.filename, saveAs: finalizedJob.askWhereToSave === true, conflictAction: 'uniquify' });
+    const current = getJob(job.id);
+    if (!current || TERMINAL_STATUSES.includes(current.status)) { try { await chromeCancelDownload(downloadId); } catch { /* noop */ } await engineRelease(job.id); return; }
+    updateJob(job.id, { downloadId, status: 'saving', progress: 0.985 }); emitJobsSoon();
+    await syncDownloadItem(getJob(job.id));
+  } catch (error) {
+    await engineRelease(job.id);
+    await failJob(job.id, normalizeDownloadException(error));
+  }
+}
+
+async function handleEngineEvent(message) {
+  await ready;
+  if (message.type === 'engine.progress') return handleEngineProgress(message);
+  if (message.type === 'engine.completed') return handleEngineCompleted(message);
+  if (message.type === 'engine.failed') { if (message.debug) console.error('[VDH background] engine failure detail:', message.debug); return failJob(message.jobId, message.error || { code: 'ENGINE_ERROR', message: '本地处理失败。' }); }
+  if (message.type === 'engine.canceled') return markJobCanceled(message.jobId);
+}
+
+async function cancelDownloadJob(jobId) {
+  const job = getJob(jobId); if (!job) return { ok: false, error: { code: 'NOT_FOUND', message: '下载任务不存在。' } };
+  if (TERMINAL_STATUSES.includes(job.status)) return { ok: true, job: publicJob(job) };
+  if (job.kind === MEDIA_KIND.DIRECT) {
+    if (job.downloadId) {
+      try { await chromeCancelDownload(job.downloadId); } catch (error) { return { ok: false, error: { code: 'CANCEL_FAILED', message: `取消失败：${String(error.message).slice(0, 100)}` } }; }
+      await delay(70); await syncDownloadItem(getJob(job.id));
+      const after = getJob(job.id); if (after && !TERMINAL_STATUSES.includes(after.status)) await markJobCanceled(job.id);
+    } else {
+      updateJob(job.id, { cancelRequested: true }); await markJobCanceled(job.id);
+    }
+  } else {
+    updateJob(job.id, { cancelRequested: true });
+    if (!job.engineAccepted) { await markJobCanceled(job.id); }
+    else {
+      await engineCancel(job.id);
+      setTimeout(async () => { const later = getJob(job.id); if (later && !TERMINAL_STATUSES.includes(later.status) && later.cancelRequested) await markJobCanceled(job.id); }, 3500);
+    }
+  }
+  return { ok: true, job: publicJob(getJob(jobId)) };
+}
+
+async function retryDownloadJob(jobId) {
+  const old = getJob(jobId); if (!old) return { ok: false, error: { code: 'NOT_FOUND', message: '下载任务不存在。' } };
+  if (!TERMINAL_STATUSES.includes(old.status)) return { ok: false, error: { code: 'STILL_ACTIVE', message: '任务仍在进行中。' } };
+  const settings = await getSettings();
+  const match = /\b(\d{3,4})p\b/.exec(String(old.source.variantLabel || ''));
+  const q = match ? `${match[1]}p` : old.preference === 'smallest' ? 'small' : 'best';
+  const job = await enqueueJob({
+    tabId: old.tabId, kind: old.kind, url: old.source.url, title: old.title, pageUrl: old.source.pageUrl,
+    mimeType: old.mimeType, ext: old.ext, variantId: old.source.variantId, variantLabel: old.source.variantLabel,
+    qualityShort: q, preference: old.preference, settings,
+  });
+  return { ok: true, job };
+}
+
+async function handleQuickDownload(tab, frameId, media) {
+  if (!tab?.id || !normalizeHttpUrl(tab.url)) return { ok: false, error: { code: 'NOT_SUPPORTED', message: '此页面无法检测视频。' } };
+  const urls = Array.isArray(media?.urls) ? media.urls.map(normalizeHttpUrl).filter(Boolean) : [];
+  let candidates = await getMergedCandidates(tab.id, { url: tab.url, title: tab.title || '' });
+  let chosen = null;
+  for (const url of urls) { chosen = candidates.find((item) => item.url === url); if (chosen) break; }
+  if (!chosen) {
+    const streams = candidates.filter((item) => item.kind === MEDIA_KIND.HLS || item.kind === MEDIA_KIND.DASH);
+    if (streams.length === 1) chosen = streams[0];
+    else if (streams.length > 1) return { ok: false, error: { code: 'AMBIGUOUS', message: '此页面有多个视频流，请点击工具栏图标选择。' } };
+  }
+  if (!chosen) {
+    const direct = candidates.filter((item) => item.kind === MEDIA_KIND.DIRECT);
+    if (direct.length === 1) chosen = direct[0];
+  }
+  if (!chosen) return { ok: false, error: { code: 'NO_MEDIA', message: '还没找到可保存的视频。请先播放几秒，或点击工具栏图标查看。' } };
+  const settings = await getSettings();
+  const job = await enqueueJob({
+    tabId: tab.id, kind: chosen.kind, url: chosen.url, title: chosen.title || tab.title || media?.title || '视频',
+    pageUrl: chosen.pageUrl || tab.url, mimeType: chosen.mimeType, fileName: chosen.fileName, size: chosen.size,
+    preference: settings.preferredQuality, settings,
+  });
+  return { ok: true, job };
+}
+
+async function reconcileJobsOnStartup() {
+  let state = null;
+  try { state = await engineGetState(); } catch { state = null; }
+  const liveEngineIds = new Set();
+  if (state) {
+    if (state.active) liveEngineIds.add(state.active);
+    for (const id of state.queued || []) liveEngineIds.add(id);
+    for (const item of state.blobs || []) liveEngineIds.add(typeof item === 'string' ? item : item.jobId);
+  }
+  for (const job of [...getJobsInternal()]) {
+    if (TERMINAL_STATUSES.includes(job.status)) continue;
+    if (job.downloadId) {
+      await syncDownloadItem(job);
+      continue;
+    }
+    if ((job.kind === MEDIA_KIND.HLS || job.kind === MEDIA_KIND.DASH) && liveEngineIds.has(job.id) && !state?.blobs?.some((item) => (typeof item === 'string' ? item : item.jobId) === job.id)) {
+      // The offscreen engine survived a service-worker restart and is still working on this job.
+      updateJob(job.id, { engineAccepted: true });
+      continue;
+    }
+    await failJob(job.id, { code: 'INTERRUPTED', message: '浏览器后台被重新加载，任务已中断，请点击重试。' });
+  }
+  await flushJobStore().catch(() => {}); emitJobsSoon();
+}
+
+async function handleMessage(message, sender) {
+  await ready;
+  const type = message.type;
+  if (type === 'content.mediaSnapshot') {
+    if (sender?.tab?.id) await setDomSnapshot(sender.tab.id, sender.frameId || 0, message);
+    return { ok: true };
+  }
+  if (type === 'content.quickDownload') return handleQuickDownload(sender?.tab, sender?.frameId || 0, message.media);
+  if (type === 'jobs.list') return { ok: true, jobs: listPublicJobs() };
+  if (type === 'settings.get') return { ok: true, settings: await getSettings() };
+  if (type === 'settings.set') return { ok: true, settings: await saveSettings(message.settings || message.value || {}) };
+  if (type === 'jobs.clearFinished') { const removed = clearFinishedJobs(); await flushJobStore().catch(() => {}); emitJobsNow(); return { ok: true, removed, jobs: listPublicJobs() }; }
+  if (type === 'jobs.remove') {
+    const job = getJob(message.jobId); if (!job) return { ok: false, error: { code: 'NOT_FOUND', message: '下载任务不存在。' } };
+    if (!TERMINAL_STATUSES.includes(job.status)) return { ok: false, error: { code: 'STILL_ACTIVE', message: '请先取消正在进行的下载。' } };
+    removeJob(job.id); await flushJobStore().catch(() => {}); emitJobsNow(); return { ok: true, jobs: listPublicJobs() };
+  }
+  if (type === 'jobs.cancel') return cancelDownloadJob(message.jobId);
+  if (type === 'jobs.retry') return retryDownloadJob(message.jobId);
+  if (type === 'jobs.show' || type === 'jobs.open') {
+    const job = getJob(message.jobId); if (!job?.downloadId) return { ok: false, error: { code: 'NOT_AVAILABLE', message: '文件尚未保存完成。' } };
+    try { await chromeDownloadsAction(type === 'jobs.open' ? 'open' : 'show', job.downloadId); return { ok: true }; }
+    catch (error) { return { ok: false, error: { code: 'OPEN_FAILED', message: `无法打开文件：${String(error?.message || error).slice(0, 100)}` } }; }
+  }
+  if (type === 'page.rescan') {
+    const tab = await resolveTargetTab(message, sender); if (!tab?.id) return { ok: false, error: { code: 'NO_TAB', message: '找不到当前标签页。' } };
+    await rescanTab(tab.id); return getStateForTab(tab.id);
+  }
+  if (type === 'page.getState') {
+    const tab = await resolveTargetTab(message, sender); if (!tab?.id) return { ok: false, error: { code: 'NO_TAB', message: '找不到当前标签页。' } };
+    return getStateForTab(tab.id);
+  }
+  if (type === 'candidate.dismiss') {
+    const tab = await resolveTargetTab(message, sender); if (!tab?.id) return { ok: false, error: { code: 'NO_TAB', message: '找不到当前标签页。' } };
+    await dismissCandidate(tab.id, message.url); scheduleTabChange(tab.id); return getStateForTab(tab.id);
+  }
+  if (type === 'media.inspect') {
+    const tab = await resolveTargetTab(message, sender); if (!tab?.id) return { ok: false, error: { code: 'NO_TAB', message: '找不到当前标签页。' } };
+    return inspectMedia(tab.id, message.url);
+  }
+  if (type === 'download.start') {
+    const tab = await resolveTargetTab(message, sender); if (!tab?.id) return { ok: false, error: { code: 'NO_TAB', message: '找不到当前标签页。' } };
+    return startDownloadFromCandidate(tab.id, message.url, message.variantId || null);
+  }
+  return { ok: false, error: { code: 'UNKNOWN_MESSAGE', message: '不支持的请求。' } };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message.type !== 'string') return undefined;
+  if (message.target === 'offscreen') return undefined;
+  if (message.target === 'background') {
+    if (message.type?.startsWith('engine.')) {
+      // Returning true keeps the MV3 message channel (and therefore this
+      // worker) alive while the event handler persists output and calls the
+      // downloads API. The offscreen sender awaits this response.
+      handleEngineEvent(message).then(
+        () => sendResponse({ ok: true }),
+        (error) => {
+          console.error('[VDH background] engine event error', error);
+          sendResponse({ ok: false });
+        },
+      );
+      return true;
+    }
+    return undefined;
+  }
+  handleMessage(message, sender).then((response) => sendResponse(response)).catch((error) => {
+    const raw = String(error?.message || '');
+    if (/No tab with id/i.test(raw)) {
+      sendResponse({ ok: false, error: { code: 'NO_TAB', message: '当前标签页已关闭或不可用。' } });
+      return;
+    }
+    console.error('[VDH background] message error', message?.type, error);
+    sendResponse({ ok: false, error: { code: error?.code || 'BACKGROUND_ERROR', message: raw.slice(0, 220) || '后台处理失败' } });
+  });
+  return true;
+});
+
+chrome.downloads.onChanged.addListener((delta) => {
+  ready.then(async () => {
+    const job = getJobsInternal().find((item) => item.downloadId === delta.id);
+    if (job) await syncDownloadItem(job);
+  }).catch(() => {});
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  const timer = tabChangeTimers.get(tabId); if (timer) { clearTimeout(timer); tabChangeTimers.delete(tabId); }
+  handleTabRemoved(tabId).catch(() => {});
+});
+chrome.tabs.onActivated.addListener(({ tabId }) => scheduleTabChange(tabId));
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.title || changeInfo.url || changeInfo.status === 'complete') scheduleTabChange(tabId);
+});
+chrome.runtime.onInstalled.addListener(() => {
+  ready.then(async () => {
+    const raw = await chrome.storage.local.get(STORAGE_KEYS.settings);
+    if (!raw?.[STORAGE_KEYS.settings]) await saveSettings(DEFAULT_SETTINGS);
+  }).catch(() => {});
+});
+chrome.runtime.onSuspend.addListener(() => { flushJobStore().catch(() => {}); });

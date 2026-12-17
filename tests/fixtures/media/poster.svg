@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b2342"/><stop offset=".48" stop-color="#9f4761"/><stop offset=".78" stop-color="#f28a54"/><stop offset="1" stop-color="#ffc77d"/></linearGradient>
+    <radialGradient id="sun" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff3c4"/><stop offset=".55" stop-color="#ffd57d"/><stop offset="1" stop-color="#ffb055" stop-opacity="0"/></radialGradient>
+    <linearGradient id="m1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#333456"/><stop offset="1" stop-color="#1a1d33"/></linearGradient>
+    <linearGradient id="m2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#202440"/><stop offset="1" stop-color="#111524"/></linearGradient>
+  </defs>
+  <rect width="1280" height="720" fill="url(#sky)"/>
+  <circle cx="895" cy="390" r="290" fill="url(#sun)"/>
+  <circle cx="895" cy="390" r="94" fill="#ffe7a8" opacity=".92"/>
+  <g opacity=".55" fill="#ffe6d0"><circle cx="190" cy="148" r="2.5"/><circle cx="338" cy="96" r="2"/><circle cx="544" cy="180" r="2"/><circle cx="704" cy="120" r="2.5"/><circle cx="1084" cy="164" r="2"/><circle cx="1150" cy="98" r="2"/><circle cx="428" cy="64" r="1.5"/></g>
+  <path d="M0 520 190 392 332 478 490 330 682 492 838 412 1018 512 1120 446 1280 538V720H0Z" fill="url(#m1)"/>
+  <path d="m326 480 166-152 150 144-96-42-70 70-48-44-54 50z" fill="#f7c5b5" opacity=".42"/>
+  <path d="M0 608 148 524 290 598 442 486 596 600 742 544 890 618 1050 538 1200 592 1280 560V720H0Z" fill="url(#m2)"/>
+  <path d="m408 512 38-28 30 28-34-12-16 18z" fill="#f5bda8" opacity=".35"/>
+  <g font-family="Georgia, 'Times New Roman', serif" fill="#fff3e4">
+    <text x="80" y="128" font-size="25" letter-spacing="9" opacity=".78">A FILM ABOUT GOING HOME</text>
+    <text x="76" y="244" font-size="88" font-weight="700" letter-spacing="6">山野与落日</text>
+    <text x="82" y="306" font-size="28" letter-spacing="10" opacity=".82">MOUNTAINS AT DUSK</text>
+  </g>
+  <g transform="translate(82 620)" fill="#fff5e8"><rect width="172" height="46" rx="23" fill="#ffffff" fill-opacity=".16"/><path d="M31 16v14m0 0 6-6m-6 6-6-6" stroke="#fff" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/><text x="50" y="30" font-family="Arial,sans-serif" font-size="17" font-weight="600">本地保存测试片</text></g>
+</svg>
