@@ -1,4 +1,4 @@
-# Video Download Helper 1.0.0（早期预览）
+# Video Download Helper 1.0.1（早期预览）
 
 > 把网页里已经能播放的视频，变成真正属于你的本地文件。**纯本机、无服务器、无站点硬编码适配器。**
 
@@ -32,6 +32,7 @@
 - **真实的画质选择**：先读取主清单/MPD，列出每个变体的分辨率、码率、编码与预计大小，再按所选变体下载。HLS 主清单与其视频/音频子清单会自动折叠，不重复展示。
 - **关闭弹窗后任务继续**：状态持久化在 `chrome.storage.local`；HLS/DASH 的下载与合并在 Manifest V3 offscreen 文档中完成，Chrome 下载阶段由 `chrome.downloads` 接管。
 - **可操作的失败**：blob-only、直播流、多 Period DASH、不支持编码、链接过期、磁盘/权限错误都有具体提示；任务可取消、重试、定位文件。
+- **工具栏图标即进度，不用打开弹窗**：任务进行时扩展图标直接显示蓝色百分比角标，悬浮 tooltip 给出阶段、进度与标题；多个任务显示平均进度。完成后自动恢复普通图标，空闲时才显示当前页可保存数量，不打断原有浏览。
 - **低侵入界面**：只在有可读直链的足够大视频悬停时出现一个「保存视频」按钮；其余情况使用工具栏弹窗。不改播放器、不注入广告、不发送遥测。
 - **重新设计的完整界面**：可访问的 420×600 弹窗、长页设置中心、浅色/深色主题、键盘操作、空状态与错误状态。
 - **文件名安全与可控**：可配置下载子目录和文件名模板 `{title}` `{quality}` `{domain}` `{date}`；清除路径穿越、非法字符、Windows 设备名、双向控制字符；`{quality}` 会写回实际选中的画质。
@@ -129,9 +130,9 @@
 
 当前仓库的自动化结果（2026-12-15 初测，2026-12-17 复审重跑；Chromium 159）：
 
-- **单元测试 16/16**：文件名/模板/设置规范化、媒体分类、画质排序、格式化、MPD 各种模板/时间线/BaseURL/范围解析。
+- **单元测试 20/20**：文件名/模板/设置规范化、媒体分类、画质排序、格式化、MPD 各种模板/时间线/BaseURL/范围解析、工具栏进度汇总模型。
 - **真实扩展端到端 13/13**：直链悬浮按钮与弹窗下载、HLS 两档画质选择/默认最佳、HLS 独立音轨、AES-128、DASH 分离音视频合并、blob 边界、空状态、设置持久化、取消/重试、历史清理；所有视频产物经 **ffprobe** 验证为 H.264 + AAC 可播放文件；全程 0 个未捕获扩展页面异常。
-- **Service Worker 重启恢复（故障注入）**：在 DASH 成品 Blob 已生成、尚未交给 Chrome 下载时通过 CDP 强制停止扩展 service worker；新 worker 从 offscreen 恢复现有 Blob，同一任务完成、只生成一个可播放文件（773,643 字节，H.264 640×360 + AAC，3 s）。旧实现会错误变为 `INTERRUPTED` 并丢失结果。
+- **Service Worker 重启恢复（故障注入）**：在 DASH 成品 Blob 已生成、尚未交给 Chrome 下载时通过 CDP 强制停止扩展 service worker；新 worker 从 offscreen 恢复现有 Blob，同一任务完成、只生成一个可播放文件（773,643 字节，H.264 640×360 + AAC，3 s）。旧实现会错误变为 `INTERRUPTED` 并丢失结果。同一测试还断言停止前工具栏真实显示百分比进度与动态 tooltip。
 - **真实 Chrome 保存位置检查**：绕过测试框架的下载拦截，确认文件实际写入 `Downloads/Video Download Helper/山野与落日 · 第一集.mp4`。
 - **Windows 真实安装后冒烟（额外、不计入 13 条）**：在独立 Windows Chrome for Testing 159 配置中加载扩展，`chrome://extensions` 状态为 ENABLED / UNPACKED，0 个 manifest/runtime 错误；通过真实 popup 页面与悬浮按钮完成直链、HLS 180p、DASH 分离轨保存，三个落盘文件均由 ffprobe 验证为 H.264 + AAC。`npm run test:installed` 可对已启动、已装扩展的 Chrome 复跑（环境变量见脚本头注释）。
 - **真实网络探测（非确定性、不计入 13 条）**：Mux 5 档 HLS 主清单（最高 1080p，634.6 s）与 Akamai 10 档 DASH（最高 2160p，634.6 s）均正确读取；从 Mux `test_001` 公开测试流下载最低档 416×234、510 s，得到 9,184,931 字节的 H.264 + AAC MP4。
@@ -142,7 +143,7 @@
 
 ```bash
 npm install                 # devDependencies: playwright-core, @xmldom/xmldom, mediabunny
-npm test                    # 16 个 Node 单元测试
+npm test                    # 20 个 Node 单元测试
 npm run test:e2e            # 真实 Chromium：13 条扩展路径 + 保存位置/文件名 + SW 重启恢复（约 25 秒）
 npm run test:all            # 单元 + 端到端
 npm run build               # 校验并生成 dist/ 的 Chrome 扩展包与源码包
@@ -189,7 +190,7 @@ extension/                    可直接加载的 Chrome 扩展
     options/                  设置中心
     shared/                   媒体分类、命名、设置、MPD、格式化纯函数
 tests/
-  unit/                       16 个纯 Node 单测
+  unit/                       20 个纯 Node 单测
   e2e/                        真实 Chrome 端到端、CDP 文件名检查、服务器、夹具
   fixtures/                   本地测试页面与 ffmpeg 生成的公开测试媒体
 docs/                         产品/架构/测试/截图

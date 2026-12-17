@@ -38,6 +38,15 @@ try {
   }, { timeout: 25_000, label: '任务停在 saving 且尚未交给 Chrome' });
   assert.equal(readyJob.kind, 'dash'); assert.equal(readyJob.totalBytes, 773643); assert.equal(readyJob.filename, 'Video Download Helper/DASH 分离轨示例 · 夏夜列车.mp4');
   const held = await sw.evaluate(() => globalThis.__vdhHeld || []); assert.equal(held.length, 1); assert.match(held[0].urlPrefix, /^blob:chrome-extension:\/\//);
+  // Ambient toolbar progress must be visible while the popup is not the active tab.
+  const activeBadge = await waitFor(async () => {
+    const value = await sw.evaluate(async () => ({ text: await chrome.action.getBadgeText({}), title: await chrome.action.getTitle({}), color: await chrome.action.getBadgeBackgroundColor({}) }));
+    return /^\d+%$/.test(value.text) ? value : null;
+  }, { timeout: 5000, label: '工具栏图标显示下载进度角标' });
+  assert.ok(Number.parseInt(activeBadge.text, 10) >= 1 && Number.parseInt(activeBadge.text, 10) <= 99);
+  assert.match(activeBadge.title, /正在写入文件|正在本机合并/);
+  assert.match(activeBadge.title, /DASH 分离轨示例/);
+  assert.equal(activeBadge.color[0], 26); assert.equal(activeBadge.color[1], 115); assert.equal(activeBadge.color[2], 232);
   // Terminate ONLY the service worker through the page-level CDP ServiceWorker domain.
   const cdp = await context.newCDPSession(page); const versions = new Map();
   cdp.on('ServiceWorker.workerVersionUpdated', ({ versions: list }) => { for (const version of list) versions.set(version.versionId, version); });

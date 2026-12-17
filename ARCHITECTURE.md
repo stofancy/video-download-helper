@@ -1,4 +1,4 @@
-# 架构说明（1.0.0）
+# 架构说明（1.0.1）
 
 ## 1. 总览
 
@@ -15,7 +15,7 @@
 │  webRequest（只读 onBeforeRequest / onHeadersReceived）→ tab-registry                    │
 │    · 分类直链 / HLS / DASH · 过滤分片 · 去重 · HLS 主/子清单探测 · 候选合并排序          │
 │  job-store：chrome.storage.local 中的任务记录（状态、进度、文件名、错误、重试信息）         │
-│  service-worker：消息路由 · 下载生命周期 · 取消/重试 · 下载事件同步 · 角标                │
+│  service-worker：消息路由 · 下载生命周期 · 取消/重试 · 下载事件同步 · 工具栏状态 renderer    │
 │  engine-bridge：管理 offscreen 生命周期、启动握手、RPC 重试                             │
 └─────────────┬───────────────────────────────────────────┬────────────────────────────────┘
               │ chrome.runtime 消息（engine.*）             │ chrome.downloads.download       │
@@ -44,6 +44,7 @@
 | [`extension/src/shared/settings.js`](extension/src/shared/settings.js) | 设置规范化（白名单字段、边界、默认值） |
 | [`extension/src/shared/mpd.js`](extension/src/shared/mpd.js) | MPD 解析：BaseURL 层级、SegmentTemplate（Number/Timeline）、SegmentList、SegmentBase、ISO 时长/帧率/字节范围、时间线 r=-1 |
 | [`extension/src/shared/format.js`](extension/src/shared/format.js) | 时长/字节/码率/预计大小/本地时间格式化 |
+| [`extension/src/shared/toolbar.js`](extension/src/shared/toolbar.js) | 纯函数：从任务列表汇总工具栏角标/tooltip；活动任务优先、单任务取整、多任务平均、封顶 99% |
 | [`extension/src/content/content.js`](extension/src/content/content.js) | 扫描 `<video>`；提取标题/封面/时长/分辨率/源；向 background 发送快照；注入悬浮按钮与 toast；监听设置变化；不修改播放器 |
 | [`extension/src/background/tab-registry.js`](extension/src/background/tab-registry.js) | 每 tab 的临时检测状态（`storage.session` + 内存）；webRequest 只读监听；MIME/Content-Length/Content-Disposition 升级；HLS 主清单探测；DOM 帧合并；候选去重/排序/隐藏 |
 | [`extension/src/background/engine-bridge.js`](extension/src/background/engine-bridge.js) | `chrome.offscreen` 创建/复用、ping 握手（30×100ms）、RPC 重试、空闲关闭守卫 |

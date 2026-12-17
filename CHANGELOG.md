@@ -6,6 +6,19 @@
 
 _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
+## [1.0.1] - 2026-12-17
+
+### Changed
+
+- **工具栏图标成为常驻进度面**：任务进行中直接显示蓝色百分比角标（如 `43%`）与动态 tooltip（阶段、百分比、视频标题；多任务显示平均进度）；完成后自动恢复空闲图标，不再需要打开或停留于 popup 查看进度。
+- 工具栏写入统一由串行 renderer 管理：活动任务进度优先于当前页候选数量，避免页签事件覆盖下载状态；空闲时仅当前活动页保留候选数量角标。
+
+### Fixed
+
+- 真实 X 使用中确认：列表/搜索页只应在用户主动点击图标时才展示 popup；popup 页面是临时面板，不应作为普通标签页使用。
+
+[1.0.1]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.1
+
 ## [1.0.0] - 2026-12-17
 
 首个可安装的本地闭环版本（早期预览）。GitHub 仓库历史、自动化质量门禁与 Releases 从这一版开始建立；不表示已达到生产级成熟度。
@@ -36,5 +49,5 @@ _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
 - HLS/DASH 成片整体驻留内存，长视频/4K 未保证；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
-[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.0.1...HEAD
 [1.0.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.0
