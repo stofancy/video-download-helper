@@ -301,17 +301,29 @@
     return value;
   }
 
+  function getXContextScope(video) {
+    const host = location.hostname.toLowerCase();
+    if (!/(^|\.)(x|twitter)\.com$/.test(host)) return null;
+    const article = video.closest('article') || video.closest('[data-testid="tweet"]');
+    if (article) return article;
+    // Some focused tweet layouts portal the video outside the article. Only on
+    // a permalink is it safe to borrow the single conversation's copy; on a
+    // timeline that would misattribute the first tweet to every video.
+    return /^\/[^/]+\/status\/\d+/.test(location.pathname) ? document : null;
+  }
+
   function getVideoTitle(video, pageMeta) {
     const clean = (value) => String(value || '').replace(/\s+/g, ' ').trim();
     const host = location.hostname.toLowerCase();
     if (/(^|\.)(x|twitter)\.com$/.test(host)) {
-      const article = video.closest('article') || video.closest('[data-testid="tweet"]');
+      const article = getXContextScope(video);
       const text = article?.querySelector('[data-testid="tweetText"]')?.textContent;
       // A timeline can contain many video tweets. The page title is the same
       // for all of them; author + tweet copy is the only useful local identity.
-      const handle = [...(article?.querySelectorAll('[data-testid="User-Name"] a[href^="/"]') || [])]
+      let handle = [...(article?.querySelectorAll('[data-testid="User-Name"] a[href^="/"]') || [])]
         .map((link) => String(link.getAttribute('href') || '').split('/')[1] || '')
         .find((value) => value && !['home', 'explore', 'search', 'i', 'notifications', 'messages'].includes(value));
+      if (!handle) { const own = /^\/([^/]+)\/status\/\d+/.exec(location.pathname); if (own) handle = own[1]; }
       if (clean(text)) {
         const compact = clean(text);
         const summary = [...compact].length > 110 ? `${[...compact].slice(0, 108).join('').trimEnd()}…` : compact;
@@ -332,6 +344,17 @@
     return pageMeta.title || document.title || location.hostname;
   }
 
+  function getVideoPoster(video, pageMeta) {
+    if (/^https?:/i.test(String(video.poster || ''))) return video.poster;
+    const article = video.closest('article') || video.closest('[data-testid="tweet"]');
+    if (article) {
+      const image = article.querySelector('[data-testid="tweetPhoto"] img[src], img[src*="amplify_video_thumb"], img[src*="ext_tw_video_thumb"], img[src*="tweet_video_thumb"]');
+      const source = image?.currentSrc || image?.src || '';
+      if (/^https?:/i.test(source)) return source;
+    }
+    return pageMeta.poster || '';
+  }
+
   function buildSnapshot() {
     const pageMeta = metadata();
     const media = [];
@@ -345,7 +368,7 @@
       const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : pageMeta.duration;
       const width = video.videoWidth > 0 ? video.videoWidth : pageMeta.width;
       const height = video.videoHeight > 0 ? video.videoHeight : pageMeta.height;
-      const poster = /^https?:/i.test(String(video.poster || '')) ? video.poster : pageMeta.poster;
+      const poster = getVideoPoster(video, pageMeta);
       const title = getVideoTitle(video, pageMeta);
       if (!sources.length) {
         // MSE/blob players hide the real HLS/DASH URL behind a blob. Keep only

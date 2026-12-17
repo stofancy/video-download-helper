@@ -13,7 +13,7 @@ try {
     {handle:'bob_clips',text:'He asked for Jigglypuff-style ducks and immediately wondered if he would get sued'},
     {handle:'carol_ai',text:'Day eight of vibe coding games: the stream is the product now'},
   ];
-  const fixtureHtml = `<!doctype html><html><head><title>Home / X</title><meta property="og:title" content="X 上的 Home (@home) / X"></head><body><main>${tweets.map((t) => `<article data-testid="tweet"><div data-testid="User-Name"><a href="/${t.handle}">@${t.handle}</a></div><div data-testid="tweetText">${t.text}</div><div data-testid="videoPlayer"><video muted playsinline></video></div></article>`).join('')}</main><script>window.__setup=async()=>{for(const v of document.querySelectorAll('video')){const u=URL.createObjectURL(new Blob([new Uint8Array([0,0,0,16,102,116,121,112])],{type:'video/mp4'}));v.src=u;}for(const name of ['alice','bob','carol'])await fetch('/media/'+name+'-hls.m3u8',{cache:'no-store'}).catch(()=>{});};window.__setup();</script></body></html>`;
+  const fixtureHtml = `<!doctype html><html><head><title>Home / X</title><meta property="og:title" content="X 上的 Home (@home) / X"><meta property="og:image" content="https://x.com/media/shared-x-logo.jpg"></head><body><main>${tweets.map((t) => `<article data-testid="tweet"><div data-testid="User-Name"><a href="/${t.handle}">@${t.handle}</a></div><div data-testid="tweetText">${t.text}</div><div data-testid="tweetPhoto"><img src="https://x.com/media/thumb-${t.handle}.jpg" alt=""></div><div data-testid="videoPlayer"><video muted playsinline></video></div></article>`).join('')}</main><script>window.__setup=async()=>{for(const v of document.querySelectorAll('video')){const u=URL.createObjectURL(new Blob([new Uint8Array([0,0,0,16,102,116,121,112])],{type:'video/mp4'}));v.src=u;}for(const name of ['alice','bob','carol'])await fetch('/media/'+name+'-hls.m3u8',{cache:'no-store'}).catch(()=>{});};window.__setup();</script></body></html>`;
   await app.context.route('https://x.com/x-attribution-fixture', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: fixtureHtml }));
   await app.context.route('https://x.com/media/*', (route) => route.fulfill({ status: 200, contentType: 'application/vnd.apple.mpegurl', headers: { 'access-control-allow-origin': '*' }, body: '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\nseg1.ts\n#EXT-X-ENDLIST\n' }));
   const page = await app.context.newPage(); await page.setViewportSize({ width: 1100, height: 850 });
@@ -23,8 +23,10 @@ try {
   const tabs = await sw.evaluate(async () => (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url || '' })));
   const tab = tabs.find((t) => t.url.includes('x-attribution-fixture')); assert.ok(tab);
   const state = await waitFor(async () => { const stored = await sw.evaluate(async (id) => await chrome.storage.session.get('vdh.tab.v1:' + id), tab.id); const value = stored['vdh.tab.v1:' + tab.id]; return value && value.network?.length >= 3 && value.domFrames?.['0']?.opaqueVideos?.length === 3 ? value : null; }, { timeout: 10000, label: '三条不透明视频与网络清单持久化' });
-  // Page URL must never be mistaken for a poster when no image metadata exists.
-  assert.ok(state.domFrames['0'].opaqueVideos.every((item) => item.poster === ''), JSON.stringify(state.domFrames['0'].opaqueVideos));
+  // Each video carries its own tweet thumbnail, never the shared timeline logo.
+  const posters = state.domFrames['0'].opaqueVideos.map((item) => item.poster);
+  assert.deepEqual(posters, tweets.map((tweet) => `https://x.com/media/thumb-${tweet.handle}.jpg`));
+  assert.ok(posters.every((url) => !url.includes('shared-x-logo')));
   const popup = await openPopup(app.context, app, tab.id);
   await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 3, { label: '三条 HLS 候选出现' });
   const cardTexts = await popup.locator('[data-testid=candidate-card]').allInnerTexts();
@@ -44,5 +46,15 @@ try {
   assert.match(job.source.url, /bob-hls\.m3u8$/);
   assert.ok(job.title.includes('@bob_clips') && job.title.includes(tweets[1].text), job.title);
   assert.equal(job.kind, 'hls');
-  console.log('PASS synthetic X timeline attributed three opaque videos and overlay click downloaded the matching tweet stream');
+  // Focused permalink whose MSE video is portaled outside the article: it is
+  // safe to borrow the single conversation's copy/handle on that URL only.
+  const soloText = 'xQc vibe-coded a game live and this is the focused tweet copy';
+  await app.context.route('https://x.com/solo_dev/status/12345', (route) => route.fulfill({ status: 200, contentType: 'text/html', body: `<!doctype html><html><head><title>X 上的 Solo (@solo_dev) / X</title></head><body><article data-testid="tweet"><div data-testid="User-Name"><a href="/solo_dev">@solo_dev</a></div><div data-testid="tweetText">${soloText}</div></article><section data-testid="portal-video"><video muted playsinline></video></section><script>window.__solo=async()=>{const v=document.querySelector('video');v.src=URL.createObjectURL(new Blob([new Uint8Array([0,0,0,16,102,116,121,112])],{type:'video/mp4'}));await fetch('/media/solo-hls.m3u8',{cache:'no-store'}).catch(()=>{});};window.__solo();</script></body></html>` }));
+  const focused = await app.context.newPage(); await focused.setViewportSize({ width: 1000, height: 800 }); await focused.goto('https://x.com/solo_dev/status/12345', { waitUntil: 'domcontentloaded' });
+  await waitFor(() => focused.evaluate(() => document.querySelector('video')?.currentSrc?.startsWith('blob:') === true), { timeout: 5000, label: 'focused blob video ready' });
+  const focusedTab = await waitFor(async () => { const tabsNow = await sw.evaluate(async () => (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url || '' }))); return tabsNow.find((t) => t.url === 'https://x.com/solo_dev/status/12345') || null; }, { timeout: 5000, label: 'focused tab' });
+  const focusedState = await waitFor(async () => { const stored = await sw.evaluate(async (id) => await chrome.storage.session.get('vdh.tab.v1:' + id), focusedTab.id); const value = stored['vdh.tab.v1:' + focusedTab.id]; return value && value.network?.length >= 1 && value.domFrames?.['0']?.opaqueVideos?.length === 1 ? value : null; }, { timeout: 10000, label: 'focused fallback snapshot' });
+  assert.equal(focusedState.domFrames['0'].opaqueVideos[0].title, '@solo_dev：' + soloText);
+  assert.equal(focusedState.domFrames['0'].opaqueVideos[0].poster, '', 'no shared generic poster on focused page');
+  console.log('PASS synthetic X timeline attributed three opaque videos, overlay click downloaded matching stream, focused fallback attributed solo tweet');
 } finally { await app.close(); }

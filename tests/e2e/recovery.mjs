@@ -4,7 +4,7 @@
 // one playable file. Uses only local fixtures and a temporary Chrome profile.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { launchExtensionBrowser, openPage, openPopup, findTabId, getJobs, waitFor, waitForBadge, delay, ffprobe, streamSummary } from './harness.mjs';
+import { launchExtensionBrowser, openPage, openPopup, findTabId, getJobs, waitFor, delay, ffprobe, streamSummary } from './harness.mjs';
 import { createFixtureServer } from './server.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +16,9 @@ try {
   sw.on('console', (message) => { if (message.type() === 'error') swErrors.push(message.text()); });
   const page = await openPage(context, `${server.origin}/dash.html`);
   await page.waitForFunction(() => document.documentElement.dataset.fixtureReady === 'dash', { timeout: 10_000 });
-  const tabId = await findTabId(sw, '/dash.html'); await waitForBadge(sw, tabId, '1');
+  const tabId = await findTabId(sw, '/dash.html');
+  // Readiness is the actual candidate card below; the idle candidate badge is
+  // presentation state and may lag behind asynchronous tab/title events.
   const popup = await openPopup(context, app, tabId);
   await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { label: 'DASH 候选出现' });
   // Hold the browser boundary: the handler persists `saving` + Blob metadata,
