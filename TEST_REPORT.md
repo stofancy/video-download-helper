@@ -14,6 +14,7 @@
 | Chrome 真实保存位置检查 | `node tests/e2e/filename-check.mjs` | **通过** |
 | Service Worker 重启恢复（故障注入） | `node tests/e2e/recovery.mjs` | **通过**：成品 Blob 就绪且尚未交给 Chrome 时强制停止 worker；新 worker 接管同一 Blob 并完成保存，恰好 1 个可播放文件；同时断言活动期间工具栏图标真实显示百分比角标与动态 tooltip |
 | X 多视频归属 + 视频悬浮按钮（合成 x.com 源） | `node tests/e2e/x-attribution.mjs` | **通过**：3 条 blob video + 3 条 HLS 请求分别归属到各自 @handle 与推文正文；悬停并点击第二条视频的悬浮按钮，创建任务只指向第二条推文的流；无共享标题回退、无伪造 poster |
+| 打开文件用户手势 | `node tests/e2e/open-file.mjs` | **通过**：真实点击完成的「打开文件」，popup realm 记录 `chrome.downloads.open(savedDownloadId)` 且 `navigator.userActivation.isActive===true`；无错误 toast |
 | 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播 |
 | Windows 已安装扩展冒烟（额外） | `VDH_CDP=… VDH_DOWNLOAD_DIR_WSL=… npm run test:installed` | **通过**：直链 / HLS 180p / DASH 分离轨均落盘；额外复现并覆盖了全新配置首次下载超时的重试路径（§3.4） |
 
@@ -138,6 +139,14 @@ manifestErrors: 0               runtimeErrors: 0
 确定性回归脚本：[x-attribution.mjs](tests/e2e/x-attribution.mjs)。在隔离 Chrome 中把 `https://x.com/x-attribution-fixture` 的文档与三个 HLS 路径全部由 Playwright route 本地应答，不向 x.com 发真实请求。页面包含三条带 `data-testid="tweet"`、`User-Name`、`tweetText` 与 blob `<video>` 的卡片，脚本按顺序请求三条 HLS。扩展弹窗恰好出现 3 张 HLS 卡片，分别包含各自的 `@handle` 与正文，且不含共享 og:title；注册表中三个不透明视频的 poster 均为空。随后测试真实悬停第二条推文的 `<video>`，后台通过 `content.canQuickSave` 确认该 contextId 可保存后按钮显现；真实点击该按钮，创建的任务 `source.url` 只匹配 `bob-hls.m3u8`，标题包含 `@bob_clips` 与该条正文。测试已纳入 `npm run test:e2e`。
 
 **验证边界：** v1.0.1 真实 X 下载是实网证据；v1.0.3 归属与悬浮按钮由本地合成 x.com 源回归验证。自动化当时用户正在使用日常 Chrome，未抢占其窗口做第二次真实 X 操作；真实时间线（尤其懒加载/虚拟列表及视频顺序变化）仍应纳入后续人工/公开样例验收。无公开流的 blob-only 夹具仍由原 E2E 断言：不会留下悬浮按钮或假候选。
+
+### 3.7 已保存文件打开手势（v1.0.4）
+
+真实用户反馈：任务显示已保存，点击「打开文件」却 toast `无法打开文件：User gesture required`。根因是 popup 把 `jobs.open` 发给 service worker，后者调用 `chrome.downloads.open(downloadId)` 时已丢失触发点击的用户激活。
+
+修复：popup 的点击处理器在第一个 await 之前、仍在原生用户手势内直接调用 `chrome.downloads.open(savedDownloadId)`；service worker 不再转发打开动作。
+
+回归脚本：[open-file.mjs](tests/e2e/open-file.mjs)。真实走完浮层直链保存，打开 popup 下载记录，仅替换 popup realm 内的 `chrome.downloads.open` 为记录器（避免测试机真的拉起视频播放器）；真实点击「打开文件」，断言调用恰好一次、downloadId 等于任务保存的 ID、`navigator.userActivation.isActive === true`、无错误 toast。旧实现不会在 popup realm 调用，因而该测试会失败。
 
 ## 4. 产物验证口径
 

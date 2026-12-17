@@ -503,7 +503,13 @@ async function onJobAction(action, jobId, trigger) {
       if (!response?.ok) throw new Error(response?.error?.message || '移除失败');
       state.jobs = response.jobs || state.jobs.filter((job) => job.id !== jobId); updateCounts(); renderJobs();
     } else if (action === 'open-job') {
-      const response = await send({ type: 'jobs.open', jobId }); if (!response?.ok) throw new Error(response?.error?.message || '无法打开文件');
+      // chrome.downloads.open() must run inside the extension page that has
+      // the user activation. Forwarding it through runtime.sendMessage to the
+      // service worker loses the gesture and yields "User gesture required".
+      // Call it synchronously from this click turn, before any await.
+      const job = state.jobs.find((item) => item.id === jobId);
+      if (!job?.downloadId) throw new Error('文件尚未保存完成，暂时无法打开。');
+      await chrome.downloads.open(job.downloadId);
     } else if (action === 'show-job') {
       const response = await send({ type: 'jobs.show', jobId }); if (!response?.ok) throw new Error(response?.error?.message || '无法定位文件');
     }

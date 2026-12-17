@@ -1,4 +1,4 @@
-# Video Download Helper 1.0.3（早期预览）
+# Video Download Helper 1.0.4（早期预览）
 
 > 把网页里已经能播放的视频，变成真正属于你的本地文件。**纯本机、无服务器、无站点硬编码适配器。**
 
@@ -135,6 +135,7 @@
 - **真实扩展端到端 13/13**：直链悬浮按钮与弹窗下载、HLS 两档画质选择/默认最佳、HLS 独立音轨、AES-128、DASH 分离音视频合并、blob 边界、空状态、设置持久化、取消/重试、历史清理；所有视频产物经 **ffprobe** 验证为 H.264 + AAC 可播放文件；全程 0 个未捕获扩展页面异常。
 - **Service Worker 重启恢复（故障注入）**：在 DASH 成品 Blob 已生成、尚未交给 Chrome 下载时通过 CDP 强制停止扩展 service worker；新 worker 从 offscreen 恢复现有 Blob，同一任务完成、只生成一个可播放文件（773,643 字节，H.264 640×360 + AAC，3 s）。旧实现会错误变为 `INTERRUPTED` 并丢失结果。同一测试还断言停止前工具栏真实显示百分比进度与动态 tooltip。
 - **X 多视频归属与悬浮按钮（隔离合成页面）**：在本地 x.com 源下模拟三条带 blob video 的推文与三条 HLS 请求，扩展三张卡片分别显示各自的 @handle 与推文正文；悬停并点击第二条视频上的悬浮按钮，创建的任务只指向第二条推文的流。不会回退到共享 og:title，也不会把页面 URL 当封面。
+- **打开已保存文件的手势回归**：真实点击 popup 的「打开文件」，在 popup 自身 JS realm 断言 `chrome.downloads.open(downloadId)` 在用户激活仍为 active 时被调用；防止再次退化到要求手势的 service worker 调用。
 - **真实 Chrome 保存位置检查**：绕过测试框架的下载拦截，确认文件实际写入 `Downloads/Video Download Helper/山野与落日 · 第一集.mp4`。
 - **Windows 真实安装后冒烟（额外、不计入 13 条）**：在独立 Windows Chrome for Testing 159 配置中加载扩展，`chrome://extensions` 状态为 ENABLED / UNPACKED，0 个 manifest/runtime 错误；通过真实 popup 页面与悬浮按钮完成直链、HLS 180p、DASH 分离轨保存，三个落盘文件均由 ffprobe 验证为 H.264 + AAC。`npm run test:installed` 可对已启动、已装扩展的 Chrome 复跑（环境变量见脚本头注释）。
 - **真实网络探测（非确定性、不计入 13 条）**：Mux 5 档 HLS 主清单（最高 1080p，634.6 s）与 Akamai 10 档 DASH（最高 2160p，634.6 s）均正确读取；从 Mux `test_001` 公开测试流下载最低档 416×234、510 s，得到 9,184,931 字节的 H.264 + AAC MP4。
