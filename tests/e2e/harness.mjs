@@ -7,8 +7,14 @@ import path from 'node:path';
 export const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function findChromium() {
+  // Resolve the browser matching the installed playwright-core first. This
+  // keeps CI correct as Playwright's pinned Chrome for Testing revision moves,
+  // while still allowing local caches from other revisions as fallbacks.
+  let managedChrome = null;
+  try { managedChrome = chromium.executablePath(); } catch { /* no managed browser yet */ }
   const candidates = [
     process.env.CHROMIUM_PATH,
+    managedChrome,
     path.join(os.homedir(), '.cache/ms-playwright/chromium-1255/chrome-linux64/chrome'),
     path.join(os.homedir(), '.cache/ms-playwright/chromium-1254/chrome-linux64/chrome'),
     '/usr/bin/chromium', '/usr/bin/google-chrome',

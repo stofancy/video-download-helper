@@ -1,8 +1,10 @@
-# Video Download Helper 1.0.0（重做版）
+# Video Download Helper 1.0.0（早期预览）
 
 > 把网页里已经能播放的视频，变成真正属于你的本地文件。**纯本机、无服务器、无站点硬编码适配器。**
 
-这是对旧版 **Video Download Helper** 的彻底重写，不是对恢复出来的 `0.1.0` 片段的修补，也不是假装完整还原了 `0.2.10`。旧版依赖一台 NAS 解析服务，只在四个站点、悬停浮层和固定画质上工作；新版把发现问题、下载分片、解密、合并音视频和保存全部收回 Chrome 内完成。
+这是一个独立的、本地优先的 Chrome Manifest V3 扩展实现：把发现问题、下载分片、解密、合并音视频和保存全部放在浏览器本机完成。**当前是早期 `1.0` 预览，不是生产级下载器**；已知限制、验证证据与后续计划分别见 [TEST_REPORT.md](TEST_REPORT.md)、[ROADMAP.md](ROADMAP.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+
+> **名称说明：** “Video Download Helper” 是本仓库当前工作名，与任何既有同名软件/商标持有人无关联，也不代表其认可。公开推广前计划选择独立品牌名称；请不要把本项目误认为其他产品的官方版本。
 
 ![HLS 画质选择弹窗](docs/screenshots/popup-quality-tray.png)
 
@@ -56,7 +58,7 @@
 
 1. 打开 Chrome，进入 `chrome://extensions/`。
 2. 打开右上角 **开发者模式**。
-3. 点击 **加载已解压的扩展程序**，选择本仓库的 `extension/` 目录（或解压 [`dist/video-download-helper-1.0.0-chrome.zip`](dist/video-download-helper-1.0.0-chrome.zip) 后的目录）。
+3. 点击 **加载已解压的扩展程序**，选择本仓库的 `extension/` 目录（或从 [GitHub Releases](https://github.com/stofancy/video-download-helper/releases) 下载 `video-download-helper-*-chrome.zip`，解压后选择其中的目录）。
 4. 建议把扩展固定到工具栏；**刷新安装前已经打开的网页**，让内容脚本与媒体检测开始工作。
 
 最低 Chrome 版本 **116**（offscreen、storage.session 与 MV3 的要求）。在 Chrome for Testing 159 / Linux 环境完成全部自动化验证。
@@ -192,17 +194,14 @@ scripts/                      图标生成、构建与打包
 PRODUCT.md ARCHITECTURE.md TEST_REPORT.md PRIVACY.md
 ```
 
-## 与旧恢复稿的关系
+## 为什么不沿用“NAS 解析服务 + 站点适配器”的旧方案
 
-旧的恢复稿来自 Codex 日志中的 `0.1.0` 快照，它保留了当时的 `service-worker.js`、四个站点适配器、options 页面和协议测试，但缺失初版若干文件与全部 `0.2.x` 能力文件。新版没有把那些零散片段混进来：
+本项目是在放弃一套早期设计后从第一性原理重新实现的结果；旧实现不在本仓库中，也不作为兼容目标：
 
-- 不再要求 NAS 解析服务、token、`/v1/resolve`、`/v1/tasks`；
+- 不再要求外部 NAS 解析服务、token 或任务轮询；
 - 不再用站点硬编码决定能下什么；
 - 不再把选项页当作 popup；
-- 不再只支持「最佳/固定」单一策略或把 HLS 当直链；
-- 不宣称恢复了未知的 `0.2.10` 源码。
-
-旧恢复稿仍保留在相邻目录，供对照。新版本是独立的 1.0.0 实现。
+- 不再只支持「最佳/固定」单一策略或把 HLS 当直链。
 
 ## 已知限制与后续方向
 
@@ -213,6 +212,8 @@ PRODUCT.md ARCHITECTURE.md TEST_REPORT.md PRIVACY.md
 - **受保护站点**：不绕过 DRM/登录墙/专有签名；如果某站点依赖页面上下文、Referer 或签名，优先考虑正规公开 API 或官方导出，而不是增强对抗。
 - **HLS/DASH 边角**：直播、多 Period、SAMPLE-AES 等未开放密钥的 DRM 场景不支持；HLS fMP4 与更多音轨/语言选择有库支持但测试夹具覆盖仍可继续扩展。
 - **Chrome 平台**：依赖 `offscreen`、`chrome.downloads` 与 MV3；未为 Firefox/Safari 构建。
+
+完整优先级、验收标准与明确非目标见 [ROADMAP.md](ROADMAP.md)。开发与发布流程见 [CONTRIBUTING.md](CONTRIBUTING.md)；漏洞请按 [SECURITY.md](SECURITY.md) 私密报告。
 
 ## 许可
 

@@ -84,19 +84,18 @@ const chromeZip = path.join(DIST, `video-download-helper-${version}-chrome.zip`)
 createZip(extensionEntries, chromeZip);
 
 const sourceEntries = [];
+const SOURCE_ROOT = 'video-download-helper';
 function addSourceFolder(folder, prefix) {
   const full = path.join(ROOT, folder); if (!fs.existsSync(full)) return;
   for (const file of listFiles(full)) sourceEntries.push({ full: file.full, name: `${prefix}/${file.relative}` });
 }
-const topFiles = ['README.md', 'PRODUCT.md', 'ARCHITECTURE.md', 'TEST_REPORT.md', 'PRIVACY.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json'];
-for (const file of topFiles) if (fs.existsSync(path.join(ROOT, file))) sourceEntries.push({ full: path.join(ROOT, file), name: `video-download-helper-reworked/${file}` });
-addSourceFolder('extension', 'video-download-helper-reworked/extension');
-addSourceFolder('docs', 'video-download-helper-reworked/docs');
-addSourceFolder('tests/unit', 'video-download-helper-reworked/tests/unit');
-addSourceFolder('tests/e2e', 'video-download-helper-reworked/tests/e2e');
-addSourceFolder('tests/fixtures/site', 'video-download-helper-reworked/tests/fixtures/site');
-addSourceFolder('tests/fixtures/media', 'video-download-helper-reworked/tests/fixtures/media');
-addSourceFolder('scripts', 'video-download-helper-reworked/scripts');
+const topFiles = ['README.md', 'PRODUCT.md', 'ARCHITECTURE.md', 'TEST_REPORT.md', 'PRIVACY.md', 'ROADMAP.md', 'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'CODE_OF_CONDUCT.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'package.json', 'package-lock.json', '.gitignore', '.gitattributes', '.editorconfig'];
+for (const file of topFiles) if (fs.existsSync(path.join(ROOT, file))) sourceEntries.push({ full: path.join(ROOT, file), name: `${SOURCE_ROOT}/${file}` });
+for (const folder of ['extension', 'docs', 'scripts', '.github']) addSourceFolder(folder, `${SOURCE_ROOT}/${folder}`);
+addSourceFolder('tests/unit', `${SOURCE_ROOT}/tests/unit`);
+addSourceFolder('tests/e2e', `${SOURCE_ROOT}/tests/e2e`);
+addSourceFolder('tests/fixtures/site', `${SOURCE_ROOT}/tests/fixtures/site`);
+addSourceFolder('tests/fixtures/media', `${SOURCE_ROOT}/tests/fixtures/media`);
 const sourceZip = path.join(DIST, `video-download-helper-${version}-source.zip`);
 createZip(sourceEntries, sourceZip);
 
