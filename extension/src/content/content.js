@@ -6,6 +6,7 @@
 
   const SETTINGS_KEY = 'vdh.settings.v1';
   const records = new Map();
+  let nextVideoId = 1;
   let showOverlay = true;
   let lastSnapshot = '';
   let positionFrame = 0;
@@ -100,6 +101,8 @@
     const record = {
       video, host, shadow, button, label, toast, hideTimer: null, toastTimer: null, visible: false,
       busy: false, lastSrc: video.currentSrc || video.src || '',
+      id: globalThis.crypto?.randomUUID ? crypto.randomUUID() : `vdh-video-${Date.now().toString(36)}-${nextVideoId++}`,
+      canSave: null, checkBusy: false,
     };
     button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); quickDownload(record); });
     button.addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -118,6 +121,7 @@
 
   function resetButton(record) {
     record.busy = false; record.button.disabled = false; record.label.textContent = '保存视频';
+    record.canSave = null;
   }
 
   function overlayMarkup() {
@@ -141,9 +145,28 @@
     if (!showOverlay) return;
     clearTimeout(record.hideTimer);
     if (!record.video.isConnected) return;
+    const direct = collectVideoSources(record.video).length > 0;
+    if (!direct) record.canSave = null;
     record.visible = true;
     updatePosition(record);
     record.host.classList.add('visible');
+    if (!direct) verifySaveable(record);
+  }
+
+  async function verifySaveable(record) {
+    if (record.checkBusy) return;
+    record.checkBusy = true;
+    try {
+      const response = await send({
+        type: 'content.canQuickSave',
+        media: { contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), urls: collectVideoSources(record.video).map((item) => item.url) },
+      });
+      record.canSave = response?.ok === true && response.saveable === true;
+    } catch { record.canSave = false; }
+    finally { record.checkBusy = false; }
+    if (!record.canSave) {
+      record.visible = false; record.host.classList.remove('visible'); record.host.style.display = 'none';
+    }
   }
 
   function scheduleHide(record) {
@@ -160,8 +183,12 @@
     if (!showOverlay || !video.isConnected) { host.style.display = 'none'; return; }
     const rect = video.getBoundingClientRect();
     const style = root.getComputedStyle(video);
-    const hasDirectSource = collectVideoSources(video).length > 0;
-    const usable = hasDirectSource && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0 && rect.width >= 140 && rect.height >= 80
+    // HLS/DASH players (including X) expose a blob: URL on the video even
+    // though the extension can still save the real stream from the network.
+    // The button belongs on every sufficiently visible video, not only on
+    // direct-file pages. If no saveable stream exists, clicking explains why.
+    const maySave = collectVideoSources(video).length > 0 || record.canSave !== false;
+    const usable = maySave && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0 && rect.width >= 140 && rect.height >= 80
       && rect.bottom > 4 && rect.right > 4 && rect.top < root.innerHeight - 4 && rect.left < root.innerWidth - 4;
     if (!usable) { host.style.display = 'none'; return; }
     host.style.display = 'block';
@@ -189,7 +216,7 @@
       const urls = collectVideoSources(record.video).map((item) => item.url);
       const response = await send({
         type: 'content.quickDownload',
-        media: { urls, blob: String(record.video.currentSrc || '').startsWith('blob:'), title: getVideoTitle(record.video, metadata()) },
+        media: { urls, contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), title: getVideoTitle(record.video, metadata()) },
       });
       if (!response?.ok) throw new Error(response?.error?.message || '无法开始下载，请点击工具栏图标重试');
       record.label.textContent = '已加入下载';
@@ -326,7 +353,7 @@
         // contexts with network-only stream candidates without guessing titles.
         if (opaqueCount > 0 && (isBlob || video.currentSrc)) {
           opaqueVideos.push({
-            title, poster, duration, width, height,
+            id: record.id, title, poster, duration, width, height,
             playing: !video.paused && !video.ended,
           });
         }

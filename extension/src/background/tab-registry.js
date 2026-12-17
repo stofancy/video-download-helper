@@ -227,10 +227,11 @@ export async function setDomSnapshot(tabId, frameId, payload) {
   }
   const opaqueVideos = [];
   for (const item of Array.isArray(payload?.opaqueVideos) ? payload.opaqueVideos.slice(0, 24) : []) {
+    const id = String(item?.id || '').slice(0, 80);
     const title = String(item?.title || '').replace(/\s+/g, ' ').trim().slice(0, 240);
-    if (!title) continue;
+    if (!id || !title) continue;
     opaqueVideos.push({
-      title, poster: normalizeHttpUrl(item?.poster) || '',
+      id, title, poster: normalizeHttpUrl(item?.poster) || '',
       duration: sanitizeNumber(item?.duration, 0.001, 31_536_000), width: sanitizeNumber(item?.width, 1, 20_000),
       height: sanitizeNumber(item?.height, 1, 20_000), playing: item?.playing === true,
     });
@@ -317,6 +318,10 @@ export async function getMergedCandidates(tabId, tabInfo = {}) {
     if (map.has(network.url)) continue;
     const isVisibleStream = (network.kind === MEDIA_KIND.HLS || network.kind === MEDIA_KIND.DASH)
       && !(network.kind === MEDIA_KIND.HLS && childUrls.has(network.url));
+    // On an opaque-video page, network-only streams beyond the number of real
+    // video elements are preloads/auxiliary manifests, not additional videos.
+    // Do not offer them as fake rows with page-title placeholders.
+    if (isVisibleStream && opaqueContexts.length && opaqueIndex >= opaqueContexts.length) continue;
     const context = isVisibleStream && opaqueContexts[opaqueIndex] ? opaqueContexts[opaqueIndex++] : null;
     const fileTitle = network.fileName ? network.fileName.replace(/\.[a-z0-9]{2,5}$/i, '') : '';
     map.set(network.url, {
@@ -325,6 +330,7 @@ export async function getMergedCandidates(tabId, tabInfo = {}) {
       duration: context?.duration || pageMeta.duration || null, poster: context?.poster || pageMeta.poster || null,
       title: context?.title || fileTitle || pageMeta.title || topTitle || '网页视频', isCurrent: context?.playing === true,
       frameId: context?.frameId ?? (network.frameId || 0),
+      contextId: context?.id || null,
       firstSeen: network.firstSeen || null, lastSeen: network.lastSeen || null,
       pageUrl: context?.pageUrl || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '', inspect: state.inspect[network.url] || null,
     });

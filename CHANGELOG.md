@@ -6,18 +6,20 @@
 
 _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
-## [1.0.2] - 2026-12-17
+## [1.0.3] - 2026-12-18
 
 ### Fixed
 
 - **X 多视频页标题归属**：对 blob/MSE 不透明视频收集作者 handle 与推文正文摘要；网络侧 HLS/DASH 候选按视觉顺序与不透明视频上下文对应，不再把时间线/搜索页所有视频都命名为同一个页面标题。单帖也优先显示作者 + 内容摘要，而不是 og:title。
+- **恢复视频上的保存按钮**：HLS/DASH 的 blob/MSE `<video>` 现在也有自己的悬浮「保存视频」按钮。点击时用稳定的视频 contextId 精确解析到后台映射的流，而不是靠页面标题或直接下载 blob；没有真实可保存流的 blob-only 视频仍不会留下按钮。
+- 不透明视频页上，多出来的网络流预加载不再伪装成额外视频行；仅保留能与实际视频元素配对的候选。
 - 修复无封面页面把当前页面 URL 误当 poster 的元数据回退缺陷。
 
 ### Tests
 
-- 新增 x.com 源下的合成三卡片时间线 E2E：三个 blob video + 三个 HLS 请求，断言三张扩展卡片分别包含各自 @handle 与推文正文，且没有 og:title 回退、没有伪造 poster。
+- 新增 x.com 源下的合成三卡片时间线 E2E：三个 blob video + 三个 HLS 请求，断言三张扩展卡片分别包含各自 @handle 与推文正文，且没有 og:title 回退、没有伪造 poster；并真实悬停/点击第二条视频上的悬浮按钮，断言创建的任务只指向第二条推文的流与标题。
 
-[1.0.2]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.2
+[1.0.3]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.3
 
 ## [1.0.1] - 2026-12-17
 
@@ -62,5 +64,5 @@ _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
 - HLS/DASH 成片整体驻留内存，长视频/4K 未保证；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
-[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.0.2...HEAD
+[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.0.3...HEAD
 [1.0.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.0

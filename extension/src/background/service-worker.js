@@ -498,18 +498,37 @@ async function retryDownloadJob(jobId) {
   return { ok: true, job };
 }
 
+async function canQuickSave(tab, media) {
+  if (!tab?.id || !normalizeHttpUrl(tab.url)) return { ok: true, saveable: false };
+  const contextId = typeof media?.contextId === 'string' ? media.contextId.slice(0, 80) : '';
+  const urls = Array.isArray(media?.urls) ? media.urls.map(normalizeHttpUrl).filter(Boolean) : [];
+  const candidates = await getMergedCandidates(tab.id, { url: tab.url, title: tab.title || '' });
+  const saveable = Boolean((contextId && candidates.some((item) => item.contextId === contextId))
+    || urls.some((url) => candidates.some((item) => item.url === url)));
+  return { ok: true, saveable };
+}
+
 async function handleQuickDownload(tab, frameId, media) {
   if (!tab?.id || !normalizeHttpUrl(tab.url)) return { ok: false, error: { code: 'NOT_SUPPORTED', message: '此页面无法检测视频。' } };
   const urls = Array.isArray(media?.urls) ? media.urls.map(normalizeHttpUrl).filter(Boolean) : [];
+  const contextId = typeof media?.contextId === 'string' ? media.contextId.slice(0, 80) : '';
   let candidates = await getMergedCandidates(tab.id, { url: tab.url, title: tab.title || '' });
   let chosen = null;
-  for (const url of urls) { chosen = candidates.find((item) => item.url === url); if (chosen) break; }
-  if (!chosen) {
+  // Blob/MSE videos have no URL in the DOM. The content script sends the id of
+  // the exact element the user clicked; resolve only its attributed stream.
+  if (contextId) chosen = candidates.find((item) => item.contextId === contextId) || null;
+  for (const url of urls) { if (chosen) break; chosen = candidates.find((item) => item.url === url) || null; }
+  if (contextId && !chosen) {
+    return { ok: false, error: media?.blob
+      ? { code: 'BLOB_NOT_MAPPED', message: '这个视频目前只暴露 blob: 地址，还没发现可保存的清单。请让它播放几秒再点一次；如果仍失败，说明当前版本无法保存这个流。' }
+      : { code: 'VIDEO_NOT_MAPPED', message: '还没把这个视频对应到可保存的流，请让它播放几秒后再点一次。' } };
+  }
+  if (!chosen && !contextId) {
     const streams = candidates.filter((item) => item.kind === MEDIA_KIND.HLS || item.kind === MEDIA_KIND.DASH);
     if (streams.length === 1) chosen = streams[0];
     else if (streams.length > 1) return { ok: false, error: { code: 'AMBIGUOUS', message: '此页面有多个视频流，请点击工具栏图标选择。' } };
   }
-  if (!chosen) {
+  if (!chosen && !contextId) {
     const direct = candidates.filter((item) => item.kind === MEDIA_KIND.DIRECT);
     if (direct.length === 1) chosen = direct[0];
   }
@@ -578,6 +597,7 @@ async function handleMessage(message, sender) {
     return { ok: true };
   }
   if (type === 'content.quickDownload') return handleQuickDownload(sender?.tab, sender?.frameId || 0, message.media);
+  if (type === 'content.canQuickSave') return canQuickSave(sender?.tab, message.media);
   if (type === 'jobs.list') return { ok: true, jobs: listPublicJobs() };
   if (type === 'settings.get') return { ok: true, settings: await getSettings() };
   if (type === 'settings.set') return { ok: true, settings: await saveSettings(message.settings || message.value || {}) };

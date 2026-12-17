@@ -29,5 +29,20 @@ try {
   await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 3, { label: '三条 HLS 候选出现' });
   const cardTexts = await popup.locator('[data-testid=candidate-card]').allInnerTexts();
   tweets.forEach((tweet, index) => { assert.ok(cardTexts[index].includes('@' + tweet.handle), cardTexts[index]); assert.ok(cardTexts[index].includes(tweet.text), cardTexts[index]); assert.ok(!cardTexts[index].includes('Home (@home)'), 'must not fall back to shared page title'); });
-  console.log('PASS synthetic X timeline attributed three opaque videos to their own authors and tweet text');
+  // The in-video save button must work for blob/MSE videos too. Hover the
+  // second tweet's video, let the background confirm its mapped stream, then
+  // click that exact overlay and verify the job targets bob's manifest only.
+  const secondVideo = page.locator('video').nth(1);
+  await secondVideo.scrollIntoViewIfNeeded();
+  await secondVideo.hover();
+  await waitFor(async () => await page.evaluate(() => document.querySelectorAll('[data-vdh-overlay-host]')[1]?.classList.contains('visible') === true), { timeout: 5000, label: '第二条推文的视频悬浮按钮显现' });
+  assert.equal(await page.evaluate(() => document.querySelectorAll('[data-vdh-overlay-host]').length), 3, '每条实际视频应有自己的悬浮按钮');
+  const savedBefore = await sw.evaluate(async () => { const stored = await chrome.storage.local.get('vdh.jobs.v1'); return (stored['vdh.jobs.v1'] || []).map((job) => job.id); });
+  assert.equal(savedBefore.length, 0);
+  await page.locator('.vdh-save').nth(1).click({ force: true });
+  const job = await waitFor(async () => { const jobs = await sw.evaluate(async () => { const stored = await chrome.storage.local.get('vdh.jobs.v1'); return stored['vdh.jobs.v1'] || []; }); return jobs.find((item) => !savedBefore.includes(item.id)) || null; }, { timeout: 8000, label: '点击第二条推文的悬浮按钮创建任务' });
+  assert.match(job.source.url, /bob-hls\.m3u8$/);
+  assert.ok(job.title.includes('@bob_clips') && job.title.includes(tweets[1].text), job.title);
+  assert.equal(job.kind, 'hls');
+  console.log('PASS synthetic X timeline attributed three opaque videos and overlay click downloaded the matching tweet stream');
 } finally { await app.close(); }

@@ -1,4 +1,4 @@
-# 架构说明（1.0.2）
+# 架构说明（1.0.3）
 
 ## 1. 总览
 
@@ -6,7 +6,7 @@
 ┌──────────────────────────── 网页标签页（任意 http/https） ────────────────────────────┐
 │  <video> / <source>                                                                    │
 │  content.js（隔离世界）── 扫描 DOM / JSON-LD / OG → 页面元数据、标题、封面、直链候选     │
-│  └─ 对每个有 HTTP 直链的大视频，在 open shadow root 中挂一个低侵入悬浮「保存视频」按钮     │
+│  └─ 对每个足够大的可见视频挂悬浮「保存视频」；blob/MSE 先由后台确认可保存流与 contextId     │
 │  title / url / 视频播放器                                                              │
 └───────────────┬───────────────────────────────────────────────▲──────────────────────────┘
                 │ runtime 消息：快照 / 快速下载                  │ 只读网络请求                      │
@@ -89,14 +89,15 @@
 - 每个 `<video>` 收集当前 `currentSrc` 与 `<source>` 的 HTTP(S) 地址、MIME、时长、宽高、封面；`blob:` 不产生候选；
 - 页面元数据源：JSON-LD `VideoObject`/`Movie`、OG/Twitter 标签、`document.title`；标题按站点上下文增强（X tweet 文本、YouTube/Bilibili 标题、figure/figcaption）；
 - 以快照哈希去重发送 `content.mediaSnapshot`；监听媒体事件、DOM 变更、定时 2 秒扫描与 popstate；主框架/子框架各自发送，registry 按 `frameId` 存储（最多 10 分钟过期），每帧最多 24 条；
-- 检测到仅 blob/无 HTTP 源的视频 → `opaqueCount`，弹窗据此提示边界；
-- 悬浮按钮创建在独立 host 的 open shadow root 内（页面 CSS 不泄漏），固定定位到视频矩形；仅当视频可见、≥140×80 且存在 HTTP 直链时显示；悬停/聚焦显示，280ms 延迟隐藏（指针/焦点移入按钮时保持）；点击阻止冒泡，向 background 提交 `content.quickDownload`；
+- 检测到仅 blob/无 HTTP 源的视频 → `opaqueCount`；同时按视觉顺序收集 `opaqueVideos`（稳定 id、作者/正文标题、播放状态），供后台与网络侧 HLS/DASH 候选配对；
+- 悬浮按钮创建在独立 host 的 open shadow root 内（页面 CSS 不泄漏），固定定位到视频矩形；视频可见且 ≥140×80 时：HTTP 直链直接显示；blob/MSE 悬停时通过 `content.canQuickSave(contextId)` 确认后台已有映射，无公开流的 blob-only 随即隐藏；悬停/聚焦显示，280ms 延迟隐藏（指针/焦点移入按钮时保持）；点击阻止冒泡，向 background 提交 `content.quickDownload`（带 contextId），后台只选该视频对应的流，不用页面标题猜测；
 - 快捷键与设置：`storage.onChanged` 即时开关悬浮按钮；不暂停、不替换视频元素。
 
 ### 3.4 候选合并（`getMergedCandidates`）
 
 - 读取并 `syncTabUrl`：如果 tab URL 与状态 pageUrl 不同（忽略 hash），清空旧状态；
 - DOM 帧按 frameId 升序；同 URL 的 DOM 项与网络项合并：优先当前播放项，保留网络的大小/文件名/MIME；
+- 有 `opaqueVideos` 时，网络侧 HLS/DASH 候选按顺序与不透明视频配对（附带 `contextId`、作者/正文标题、尺寸/时长），超出真实视频元素数量的预加载流不展示；没有不透明视频时保留原网络候选通用回退；
 - 仅网络发现的 HLS/DASH/直接文件，用页面元数据/文件名为标题、封面、时长等；
 - 去掉被主 HLS 清单引用的子清单、被隐藏的项；
 - 排序：当前播放直链 → DOM+网络命中 → DOM 项 → HLS → DASH → 其他网络直链。
