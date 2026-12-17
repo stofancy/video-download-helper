@@ -19,7 +19,7 @@ const ROOT = path.resolve(HERE, '../..');
 const CDP = process.env.VDH_CDP || 'http://127.0.0.1:9336';
 const DOWNLOAD_DIR = process.env.VDH_DOWNLOAD_DIR_WSL || '';
 const RESULT_PATH = process.env.VDH_RESULT_PATH || '';
-const SHOTS = process.env.VDH_SCREENSHOT_DIR || path.join(ROOT, 'docs/screenshots');
+const SHOTS = process.env.VDH_SCREENSHOT_DIR || path.join(os.tmpdir(), 'vdh-installed-screenshots');
 fs.mkdirSync(SHOTS, { recursive: true });
 if (DOWNLOAD_DIR) {
   // Explicit opt-in: only the disposable directory supplied by the caller is cleared.

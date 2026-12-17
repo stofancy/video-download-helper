@@ -11,9 +11,10 @@
 - [x] 下载启动纳入 MV3 消息生命周期，engine 事件等待后台处理回执。
 - [x] 非交互下载 8 秒未被 Chrome 接受时转为明确失败并可重试，避免永久“正在加入…”。
 - [x] DASH 请求超时覆盖响应体读取。
-- [ ] **成品 Blob 恢复**：SW 在 `engine.completed` 后、`chrome.downloads.download` 拿到 downloadId 前重启时，用 offscreen 保留的 Blob 元数据恢复 `saving/downloading`，不要错误标记 `INTERRUPTED` 并释放成品。需要确定性故障注入测试。
+- [x] **成品 Blob 恢复**：SW 在 `engine.completed` 后、`chrome.downloads.download` 拿到 downloadId 前重启时，从 offscreen 保留的 Blob 元数据恢复同一任务并交给 Chrome；重复完成事件幂等，不生成两个文件。确定性故障注入见 `tests/e2e/recovery.mjs`。
 - [ ] 为下载丢失/超时建立可控测试钩子或稳定回归方式（仅测试构建可用，生产不暴露调试入口）。
-- [ ] 审计并测试所有 `merge` 状态转换的幂等性、取消与释放竞态；Blob TTL 与长保存时间的关系。
+- [x] 取消 HLS/DASH 在 Chrome 写入阶段会取消对应 `chrome.downloads` 任务；下载启动与引擎完成之间的取消请求由结果交接处检查。
+- [ ] 继续审计状态转换竞态；对“Chrome 写入阶段取消”和“Blob TTL 到期的长保存”增加定向故障注入；验证无主 Blob 释放不会影响活跃任务。
 
 ### 验收
 

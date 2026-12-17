@@ -12,6 +12,7 @@
 | 单元测试 | `npm test` | **16 / 16 通过** |
 | 真实 Chromium 扩展端到端 | `node tests/e2e/run.mjs` | **13 / 13 通过**，约 19 秒 |
 | Chrome 真实保存位置检查 | `node tests/e2e/filename-check.mjs` | **通过** |
+| Service Worker 重启恢复（故障注入） | `node tests/e2e/recovery.mjs` | **通过**：成品 Blob 就绪且尚未交给 Chrome 时强制停止 worker；新 worker 接管同一 Blob 并完成保存，恰好 1 个可播放文件 |
 | 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播 |
 | Windows 已安装扩展冒烟（额外） | `VDH_CDP=… VDH_DOWNLOAD_DIR_WSL=… npm run test:installed` | **通过**：直链 / HLS 180p / DASH 分离轨均落盘；额外复现并覆盖了全新配置首次下载超时的重试路径（§3.4） |
 
@@ -75,10 +76,12 @@ PASS real Chrome download destination: Video Download Helper/山野与落日 · 
 - **2026-12-17 复审发现 1：全新 Windows Chrome for Testing 配置偶尔永久丢失首次下载调用。** 用包装器仅记录而不改变参数，观察到 `chrome.downloads.download` 已被调用但回调从未触发、`chrome.downloads.search` 里也没有对应 item；在全新配置上直接调用 Promise 版 API 也出现 3/4 次超时，几次成功则立即完成，因此不是本扩展回调封装独有的问题。修复采用面向用户的防护：非 `saveAs` 调用 8 秒未获 Chrome 接受就终结为失败任务（`DOWNLOAD_START_TIMEOUT` /「浏览器未接受下载请求，请重试。」），不再让 UI 永远停在「正在加入…」；真实 popup 点击「重试」后同环境立即成功。**未在长期使用的正式版 Chrome 主配置复现，不能把该环境现象推广为所有正式版问题。**
 - **复审发现 2：启动任务虽然已在代码里 await，但事件生命周期不够显式。** `enqueueJob` 改为 await 下载真正被 Chrome 接受（或 offscreen 接受任务）；`engine.*` 事件处理通过 `return true` + 明确回执保持 MV3 消息通道，让落盘与 `chrome.downloads.download` 处理处于同一生命周期。此项是并发/生命周期加固，不能单独解释发现 1 的浏览器回调丢失。
 - **复审发现 3：DASH 的 30 秒超时原先只覆盖到响应头。** `fetchWithTimeout` 在 `fetch()` resolve 后即清定时器，随后 `response.text()/arrayBuffer()` 若卡住可以无限等待。重构为 `withFetchTimeout`：定时器覆盖响应体读取，并区分外层取消、超时、其他网络错误。**此分支尚无自动化回归夹具**，由静态审查与代码语法/全套件回归覆盖。
+- **复审发现 4：成品 Blob 在 Service Worker 重启窗口内会丢失。** 旧 `reconcileJobsOnStartup` 把仍在 offscreen `blobs` 中的任务也标成 `INTERRUPTED` 并释放结果。修复为 engine 状态返回现成 Blob 的元数据/URL，新 worker 幂等接管、写回实际画质文件名并交给 Chrome；只释放没有活跃任务认领的 Blob。见 §3.5。
+- **复审发现 5：取消 HLS/DASH 在“正在写入文件”阶段不会取消 Chrome 下载。** 旧逻辑按媒体类型分支，流任务已有 `downloadId` 时仍只调用 engine cancel 并最终把 UI 标成已取消，文件却可能继续写入。现在凡已有 `downloadId` 一律调用 `chrome.downloads.cancel`；若取消恰在 engine 已完成后、Chrome 返回 id 之前到达，交接处发现 `cancelRequested` 后立即撤销新下载。现有取消/重试 E2E 通过；写入阶段的定向故障注入仍列在路线图。
 
 ### 3.3 测试截图
 
-由端到端测试直接生成：
+以下图片已提交供文档展示。测试默认写入系统临时目录；需要有意刷新时运行 `VDH_SCREENSHOT_DIR="$PWD/docs/screenshots" npm run test:e2e`：
 
 - [popup-media-light.png](docs/screenshots/popup-media-light.png)、[popup-media-dark.png](docs/screenshots/popup-media-dark.png)
 - [popup-quality-tray.png](docs/screenshots/popup-quality-tray.png)、[popup-dash-quality.png](docs/screenshots/popup-dash-quality.png)
@@ -112,6 +115,17 @@ manifestErrors: 0               runtimeErrors: 0
 
 **还没证明：** 该 Windows 验收只覆盖本地夹具的直链/HLS/DASH，不等于真实站点（尤其 X）在 Windows 上的兼容性；仍通过打开扩展 popup 页面（带 tabId）驱动而非系统鼠标点击工具栏图标；没有验证正式版 Chrome 主配置手动点「加载已解压的扩展程序」的 GUI 流程（Computer Use 对该应用的授权请求超时，未绕过）。测试期间 Chrome 曾短暂把探测文件写入测试机的默认 Downloads；已按创建的精确文件名清理并确认无残留，未动原有文件。
 
+### 3.5 Service Worker 重启恢复故障注入（2026-12-17 复审修复）
+
+脚本：[recovery.mjs](tests/e2e/recovery.mjs)，已纳入 `npm run test:e2e`。
+
+1. 运行真实扩展并打开 DASH 夹具，临时在 service worker 内把 `chrome.downloads.download` 换成只记录、不调用原生实现的闸门（仅当前临时 profile 的注入，不修改扩展代码）。
+2. 从真实 popup 点击保存；轮询持久化记录直到任务为 `saving`、`downloadId=null`、`totalBytes=773643`，并确认闸门收到一个扩展源 `blob:` URL。此时 offscreen 已有成品，旧 worker 卡在交接，重启窗口被稳定复现。
+3. 通过页面级 CDP `ServiceWorker.stopWorker` 只停止扩展 service worker，确认状态变为 `stopped`；offscreen 与 Blob 不在停止范围内。
+4. 打开扩展页面产生新事件唤醒新 worker。它从 `engine.state` 读到现成 Blob，按同一任务继续交给 Chrome。断言任务原 id 最终 `completed`、`error=null`、有真实 `downloadId`；测试临时下载目录里恰好一个 773,643 字节文件；ffprobe：H.264 640×360 + AAC，3 s；无 service worker 错误。
+
+旧实现同一注入会得到 `failed / INTERRUPTED`、`blobUrl=null`、0 个文件（已实际复现）；修复后通过。恢复逻辑也保证重复的 `engine.completed` 不会创建第二个下载。
+
 ## 4. 产物验证口径
 
 - 所有输出文件都从 Chrome 下载实际写入的 `savedPath` 读取，而不是内存中的预期；
@@ -142,6 +156,5 @@ manifestErrors: 0               runtimeErrors: 0
 - 未测试 YouTube、DRM、直播、多 Period DASH 的完整失败端到端（代码有显式拒绝/提示，部分单元未覆盖网络失败分支）；
 - HLS fMP4 读取器由 MediaBunny 提供，但自动化夹具只覆盖 TS 分片与 AES-128 TS；DASH SegmentList/SegmentBase 目前是解析级单测，未各自做完整下载端到端；
 - 未实测超大文件导致的内存上限与崩溃恢复；已知整个成片驻留内存；
-- 跨 service worker 重启恢复只在代码路径中实现，并由启动同步逻辑审查；自动化未强制杀死运行中的 service worker 做故障注入；
-- **代码审查发现、本次未修**：若 service worker 恰在 `engine.completed` 已落盘 Blob、但 `chrome.downloads.download` 尚未取得 downloadId 之间退避/重启，`reconcileJobsOnStartup` 会把仍在 offscreen `blobs` 中的任务也标为 `INTERRUPTED` 并释放结果，而不是用现成 Blob 继续保存。窗口很窄，但属于可改进的可靠性洞。
+- Service Worker 重启恢复已覆盖“引擎已完成、Blob 存在但 Chrome 尚未接受下载”的故障注入（§3.5）；尚未对“引擎转换进行中 SW 重启”“Chrome 写入期间取消”“Blob TTL 恰逢长保存/恢复”和孤立 Blob 释放做同样强度的故障注入，它们目前由代码审查与现有取消/重试用例支撑；
 - 真正用户从工具栏点击 action popup 的窗口挂载方式未由 Playwright 驱动（Playwright 无法点击浏览器工具栏）；测试将同一 popup 页面作为扩展页在真实 Chrome 中加载并绑定目标 tabId，所有页面/消息/下载路径一致。`page.getState` 的 active-tab 解析与 popup 页面预览回退均在共享后台代码中。

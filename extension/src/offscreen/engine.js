@@ -42,7 +42,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return false;
   }
   if (message.type === 'engine.state') {
-    sendResponse({ ok: true, state: { active: active?.id || null, queued: [...queue], blobs: [...blobs.keys()] } });
+    // Describe ready blobs without transferring their bytes. If the service
+    // worker restarts after conversion but before Chrome accepts the download,
+    // these fields are enough to resume handing the existing Blob URL over.
+    const readyBlobs = [...blobs.entries()].map(([jobId, item]) => ({
+      jobId, url: item.url, byteLength: item.blob.size, mimeType: item.blob.type || 'video/mp4',
+      duration: item.duration ?? null, quality: item.quality || null,
+    }));
+    sendResponse({ ok: true, state: { active: active?.id || null, queued: [...queue], blobs: readyBlobs } });
     return false;
   }
   return undefined;
@@ -86,7 +93,7 @@ async function drainQueue() {
         const blobUrl = URL.createObjectURL(blob);
         const previous = blobs.get(id); if (previous) releaseBlob(id);
         const timer = setTimeout(() => releaseBlob(id), BLOB_TTL_MS);
-        blobs.set(id, { url: blobUrl, blob, timer });
+        blobs.set(id, { url: blobUrl, blob, timer, duration: result.duration ?? null, quality: result.quality || null });
         notify({ type: 'engine.completed', jobId: id, blobUrl, byteLength: blob.size, mimeType: blob.type, duration: result.duration ?? null, quality: result.quality || null });
       } catch (error) {
         if (entry.cancelRequested || entry.controller.signal.aborted || error?.code === 'CANCELED') {
