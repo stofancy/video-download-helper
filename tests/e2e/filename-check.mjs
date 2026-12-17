@@ -57,10 +57,18 @@ try {
   const clicked = await send('Runtime.evaluate', { returnByValue: true, expression: '(() => { const host = document.querySelector("[data-vdh-overlay-host]"); const button = host?.shadowRoot?.querySelector(".vdh-save"); if (button) { button.click(); return true; } return false; })()' });
   assert.equal(clicked.result.value, true, '悬浮保存按钮应可点击');
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
-  let files = [];
-  for (let attempt = 0; attempt < 40; attempt += 1) { await delay(250); files = walk(downloadDir); if (files.length) break; }
-  const relative = files.map((file) => path.relative(downloadDir, file));
-  assert.deepEqual(relative, ['Video Download Helper/山野与落日 · 第一集.mp4']);
+  const expected = 'Video Download Helper/山野与落日 · 第一集.mp4';
+  let files = []; let relative = [];
+  // Chrome first writes a temporary *.crdownload and atomically renames it when
+  // complete. On a slow runner the temp file can be visible first; wait for the
+  // final artifact instead of failing on that intermediate state.
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    await delay(200);
+    files = walk(downloadDir);
+    relative = files.map((file) => path.relative(downloadDir, file));
+    if (relative.length === 1 && relative[0] === expected) break;
+  }
+  assert.deepEqual(relative, [expected]);
   const probe = ffprobe(files[0]); const summary = streamSummary(probe);
   assert.deepEqual(summary, [{ codec: 'h264', type: 'video', width: 640, height: 360 }, { codec: 'aac', type: 'audio', width: null, height: null }]);
   console.log('PASS real Chrome download destination:', relative[0], `(${probe.format.size} bytes, ${probe.format.duration}s)`);
