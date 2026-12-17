@@ -20,7 +20,9 @@ try {
   // Readiness is the actual candidate card below; the idle candidate badge is
   // presentation state and may lag behind asynchronous tab/title events.
   const popup = await openPopup(context, app, tabId);
-  await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { label: 'DASH 候选出现' });
+  // Cold Playwright + Chrome for Testing on a shared CI runner can take longer
+  // to wake the offscreen engine and inspect the MPD for the first time.
+  await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { timeout: 30_000, label: 'DASH 候选出现' });
   // Hold the browser boundary: the handler persists `saving` + Blob metadata,
   // then calls this stub. Stopping the worker here makes the handoff disappear
   // while the offscreen document and its Blob URL remain alive.
