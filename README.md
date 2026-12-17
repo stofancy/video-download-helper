@@ -131,6 +131,7 @@
 
 - **单元测试 16/16**：文件名/模板/设置规范化、媒体分类、画质排序、格式化、MPD 各种模板/时间线/BaseURL/范围解析。
 - **真实扩展端到端 13/13**：直链悬浮按钮与弹窗下载、HLS 两档画质选择/默认最佳、HLS 独立音轨、AES-128、DASH 分离音视频合并、blob 边界、空状态、设置持久化、取消/重试、历史清理；所有视频产物经 **ffprobe** 验证为 H.264 + AAC 可播放文件；全程 0 个未捕获扩展页面异常。
+- **Service Worker 重启恢复（故障注入）**：在 DASH 成品 Blob 已生成、尚未交给 Chrome 下载时通过 CDP 强制停止扩展 service worker；新 worker 从 offscreen 恢复现有 Blob，同一任务完成、只生成一个可播放文件（773,643 字节，H.264 640×360 + AAC，3 s）。旧实现会错误变为 `INTERRUPTED` 并丢失结果。
 - **真实 Chrome 保存位置检查**：绕过测试框架的下载拦截，确认文件实际写入 `Downloads/Video Download Helper/山野与落日 · 第一集.mp4`。
 - **Windows 真实安装后冒烟（额外、不计入 13 条）**：在独立 Windows Chrome for Testing 159 配置中加载扩展，`chrome://extensions` 状态为 ENABLED / UNPACKED，0 个 manifest/runtime 错误；通过真实 popup 页面与悬浮按钮完成直链、HLS 180p、DASH 分离轨保存，三个落盘文件均由 ffprobe 验证为 H.264 + AAC。`npm run test:installed` 可对已启动、已装扩展的 Chrome 复跑（环境变量见脚本头注释）。
 - **真实网络探测（非确定性、不计入 13 条）**：Mux 5 档 HLS 主清单（最高 1080p，634.6 s）与 Akamai 10 档 DASH（最高 2160p，634.6 s）均正确读取；从 Mux `test_001` 公开测试流下载最低档 416×234、510 s，得到 9,184,931 字节的 H.264 + AAC MP4。
@@ -142,7 +143,7 @@
 ```bash
 npm install                 # devDependencies: playwright-core, @xmldom/xmldom, mediabunny
 npm test                    # 16 个 Node 单元测试
-npm run test:e2e            # 真实 Chromium：13 条扩展端到端 + 真实保存路径检查（约 20–30 秒）
+npm run test:e2e            # 真实 Chromium：13 条扩展路径 + 保存位置/文件名 + SW 重启恢复（约 25 秒）
 npm run test:all            # 单元 + 端到端
 npm run build               # 校验并生成 dist/ 的 Chrome 扩展包与源码包
 ```
@@ -154,6 +155,8 @@ CHROMIUM_PATH=/path/to/chrome npm run test:e2e
 ```
 
 测试需要一个可用的 `ffprobe`（用于独立验证输出文件，不是扩展运行依赖）。测试服务器只监听 `127.0.0.1` 随机端口；视频夹具全部由 ffmpeg 在本地生成。
+
+测试默认把截图写入系统临时目录，不污染已提交的文档图片。需要有意刷新文档截图时显式设置 `VDH_SCREENSHOT_DIR="$PWD/docs/screenshots"`。
 
 测试在 WSL 的无显示环境使用真实 `--headless=new` Chrome 经 CDP 驱动。没有使用外部用户浏览器或任何用户 Chrome 配置。
 

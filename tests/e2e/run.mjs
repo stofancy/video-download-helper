@@ -13,8 +13,12 @@ import { createFixtureServer } from './server.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
 const EXTENSION = path.join(ROOT, 'extension');
-const SHOTS = path.join(ROOT, 'docs/screenshots');
+// Tests must not dirty tracked docs screenshots. They write to a temp dir by
+// default; set VDH_SCREENSHOT_DIR=$PWD/docs/screenshots only when deliberately
+// refreshing the curated documentation images.
+const SHOTS = process.env.VDH_SCREENSHOT_DIR || path.join(os.tmpdir(), 'vdh-e2e-screenshots');
 fs.mkdirSync(SHOTS, { recursive: true });
+if (process.env.VDH_SCREENSHOT_DIR) console.log('Screenshots:', SHOTS);
 
 let server; let app; let sw;
 const pageErrors = []; const swErrors = [];

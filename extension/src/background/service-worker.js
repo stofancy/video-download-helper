@@ -24,6 +24,7 @@ let offscreenCloseTimer = null;
 let jobsBroadcastTimer = null;
 const tabChangeTimers = new Map();
 const syncingDownloads = new Set();
+const adoptingEngineOutput = new Set();
 
 function delay(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 function emitJobsSoon() {
@@ -390,9 +391,14 @@ async function handleEngineCompleted(message) {
   const job = getJob(message.jobId);
   if (!job) return;
   if (TERMINAL_STATUSES.includes(job.status)) { await engineRelease(job.id); scheduleEngineClose(500); return; }
+  // A ready blob may be announced twice around a worker restart: once by the
+  // recovered startup state and once by the original engine.completed event.
+  // Adopt it exactly once; duplicate downloads would create two files.
+  if (job.downloadId || adoptingEngineOutput.has(job.id)) return;
   const safeBlobUrl = typeof message.blobUrl === 'string' && message.blobUrl.startsWith('blob:chrome-extension://') ? message.blobUrl : null;
   if (!safeBlobUrl) { await failJob(job.id, { code: 'ENGINE_BAD_OUTPUT', message: '本地合并未返回可保存的文件。' }); return; }
-  updateJob(job.id, { blobUrl: safeBlobUrl, status: 'saving', progress: 0.98, totalBytes: Number(message.byteLength) || Number(job.totalBytes) || 0, mimeType: message.mimeType || job.mimeType || 'video/mp4' });
+  adoptingEngineOutput.add(job.id);
+  updateJob(job.id, { blobUrl: safeBlobUrl, status: 'saving', progress: 0.98, totalBytes: Number(message.byteLength) || Number(job.totalBytes) || 0, mimeType: message.mimeType || job.mimeType || 'video/mp4', engineAccepted: false });
   // Auto-selected stream jobs only learn their actual height here. Rewrite {quality} in the filename now, before Chrome sees it.
   const quality = message.quality && typeof message.quality === 'object' ? message.quality : null;
   const currentJob = getJob(job.id);
@@ -409,11 +415,15 @@ async function handleEngineCompleted(message) {
     const current = getJob(job.id);
     if (!current || TERMINAL_STATUSES.includes(current.status)) { try { await chromeCancelDownload(downloadId); } catch { /* noop */ } await engineRelease(job.id); return; }
     updateJob(job.id, { downloadId, status: 'saving', progress: 0.985 }); emitJobsSoon();
+    // A cancel can arrive after the engine finished but before Chrome returned
+    // the downloadId. Honor that request as soon as the id is known instead of
+    // letting a "canceled" job keep writing its file in the background.
+    if (current.cancelRequested) { try { await chromeCancelDownload(downloadId); } catch { /* sync below reflects terminal state */ } await delay(70); }
     await syncDownloadItem(getJob(job.id));
   } catch (error) {
     await engineRelease(job.id);
     await failJob(job.id, normalizeDownloadException(error));
-  }
+  } finally { adoptingEngineOutput.delete(job.id); }
 }
 
 async function handleEngineEvent(message) {
@@ -427,14 +437,15 @@ async function handleEngineEvent(message) {
 async function cancelDownloadJob(jobId) {
   const job = getJob(jobId); if (!job) return { ok: false, error: { code: 'NOT_FOUND', message: '下载任务不存在。' } };
   if (TERMINAL_STATUSES.includes(job.status)) return { ok: true, job: publicJob(job) };
-  if (job.kind === MEDIA_KIND.DIRECT) {
-    if (job.downloadId) {
-      try { await chromeCancelDownload(job.downloadId); } catch (error) { return { ok: false, error: { code: 'CANCEL_FAILED', message: `取消失败：${String(error.message).slice(0, 100)}` } }; }
-      await delay(70); await syncDownloadItem(getJob(job.id));
-      const after = getJob(job.id); if (after && !TERMINAL_STATUSES.includes(after.status)) await markJobCanceled(job.id);
-    } else {
-      updateJob(job.id, { cancelRequested: true }); await markJobCanceled(job.id);
-    }
+  if (job.downloadId) {
+    // Stream jobs are also backed by a Chrome download once their output Blob
+    // has been handed over (status `saving`). Cancel Chrome's write regardless
+    // of the original media kind; engineCancel cannot stop this phase.
+    try { await chromeCancelDownload(job.downloadId); } catch (error) { return { ok: false, error: { code: 'CANCEL_FAILED', message: `取消失败：${String(error.message).slice(0, 100)}` } }; }
+    await delay(70); await syncDownloadItem(getJob(job.id));
+    const after = getJob(job.id); if (after && !TERMINAL_STATUSES.includes(after.status)) await markJobCanceled(job.id);
+  } else if (job.kind === MEDIA_KIND.DIRECT) {
+    updateJob(job.id, { cancelRequested: true }); await markJobCanceled(job.id);
   } else {
     updateJob(job.id, { cancelRequested: true });
     if (!job.engineAccepted) { await markJobCanceled(job.id); }
@@ -489,10 +500,15 @@ async function reconcileJobsOnStartup() {
   let state = null;
   try { state = await engineGetState(); } catch { state = null; }
   const liveEngineIds = new Set();
+  const readyBlobs = new Map();
   if (state) {
     if (state.active) liveEngineIds.add(state.active);
     for (const id of state.queued || []) liveEngineIds.add(id);
-    for (const item of state.blobs || []) liveEngineIds.add(typeof item === 'string' ? item : item.jobId);
+    for (const item of state.blobs || []) {
+      const id = typeof item === 'string' ? item : item?.jobId;
+      if (!id) continue;
+      if (typeof item === 'object') readyBlobs.set(id, item);
+    }
   }
   for (const job of [...getJobsInternal()]) {
     if (TERMINAL_STATUSES.includes(job.status)) continue;
@@ -500,13 +516,30 @@ async function reconcileJobsOnStartup() {
       await syncDownloadItem(job);
       continue;
     }
-    if ((job.kind === MEDIA_KIND.HLS || job.kind === MEDIA_KIND.DASH) && liveEngineIds.has(job.id) && !state?.blobs?.some((item) => (typeof item === 'string' ? item : item.jobId) === job.id)) {
-      // The offscreen engine survived a service-worker restart and is still working on this job.
-      updateJob(job.id, { engineAccepted: true });
-      continue;
+    if (job.kind === MEDIA_KIND.HLS || job.kind === MEDIA_KIND.DASH) {
+      const ready = readyBlobs.get(job.id);
+      if (ready?.url) {
+        // The offscreen engine finished while the worker was restarting. Its
+        // Blob and URL survived; adopt them as the output of this same job and
+        // let handleEngineCompleted persist metadata and hand it to Chrome.
+        await handleEngineCompleted({
+          jobId: job.id, blobUrl: ready.url, byteLength: ready.byteLength, mimeType: ready.mimeType,
+          duration: ready.duration ?? null, quality: ready.quality || null,
+        });
+        continue;
+      }
+      if (liveEngineIds.has(job.id)) {
+        // The offscreen engine survived a service-worker restart and is still working on this job.
+        updateJob(job.id, { engineAccepted: true });
+        continue;
+      }
     }
     await failJob(job.id, { code: 'INTERRUPTED', message: '浏览器后台被重新加载，任务已中断，请点击重试。' });
   }
+  // A Blob with no active job can never be adopted; release it instead of
+  // keeping the offscreen document (and its memory) alive until the TTL.
+  const activeJobIds = new Set(getJobsInternal().filter((job) => !TERMINAL_STATUSES.includes(job.status)).map((job) => job.id));
+  for (const id of readyBlobs.keys()) if (!activeJobIds.has(id)) await engineRelease(id);
   await flushJobStore().catch(() => {}); emitJobsSoon();
 }
 

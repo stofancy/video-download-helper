@@ -6,7 +6,14 @@
 
 ### Added
 
-- 待补：GitHub CI、贡献文档与下一轮可靠性修复。
+- GitHub Actions：Node 22/24 的真实 Chrome 端到端测试、单元测试、构建与 tag 驱动 Releases。
+- 可复用的已安装 Chrome 冒烟脚本、贡献/安全/行为准则、Issue/PR 模板与路线图。
+
+### Fixed
+
+- Service Worker 在成品 Blob 已生成但 Chrome 尚未接受下载之间重启时，不再错误标记 `INTERRUPTED` 或丢失成片；从 offscreen 恢复同一 Blob，幂等处理重复 `engine.completed`，并清理无主 Blob。见 `tests/e2e/recovery.mjs`。
+- 取消 HLS/DASH 任务在“正在写入文件”阶段现在会取消对应的 Chrome 下载，而不是只把扩展记录标记为已取消。
+- 测试截图默认写临时目录，不再把自动运行产生的非确定性图片留在 Git 工作树。
 
 ## [1.0.0] - 2026-12-17
 
@@ -21,7 +28,7 @@
 - offscreen 顺序队列、任务持久化、进度、取消、重试、打开文件/定位、历史清理。
 - 设置中心、深浅主题、安全文件名、目录模板、画质偏好。
 - 明确拒绝并解释 DRM、直播、多 Period DASH、无清单 blob-only 等边界。
-- 16 个单元测试、13 个真实 Chromium 端到端场景、真实保存路径验证与 Windows Chrome for Testing 已安装冒烟。
+- 16 个单元测试、13 个真实 Chromium 端到端场景、真实保存路径验证、Service Worker 重启恢复故障注入与 Windows Chrome for Testing 已安装冒烟。
 
 ### Fixed
 
@@ -31,7 +38,7 @@
 
 ### Known limitations
 
-- HLS/DASH 成片整体驻留内存，长视频/4K 未保证；Service Worker 在成品 Blob 与 downloadId 之间重启的恢复仍待修复；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
+- HLS/DASH 成片整体驻留内存，长视频/4K 未保证；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
 [Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.0
