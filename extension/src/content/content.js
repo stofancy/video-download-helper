@@ -6,6 +6,7 @@
 
   const SETTINGS_KEY = 'vdh.settings.v1';
   const records = new Map();
+  let nextVideoId = 1;
   let showOverlay = true;
   let lastSnapshot = '';
   let positionFrame = 0;
@@ -100,6 +101,8 @@
     const record = {
       video, host, shadow, button, label, toast, hideTimer: null, toastTimer: null, visible: false,
       busy: false, lastSrc: video.currentSrc || video.src || '',
+      id: globalThis.crypto?.randomUUID ? crypto.randomUUID() : `vdh-video-${Date.now().toString(36)}-${nextVideoId++}`,
+      canSave: null, checkBusy: false,
     };
     button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); quickDownload(record); });
     button.addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -118,6 +121,7 @@
 
   function resetButton(record) {
     record.busy = false; record.button.disabled = false; record.label.textContent = '保存视频';
+    record.canSave = null;
   }
 
   function overlayMarkup() {
@@ -141,9 +145,28 @@
     if (!showOverlay) return;
     clearTimeout(record.hideTimer);
     if (!record.video.isConnected) return;
+    const direct = collectVideoSources(record.video).length > 0;
+    if (!direct) record.canSave = null;
     record.visible = true;
     updatePosition(record);
     record.host.classList.add('visible');
+    if (!direct) verifySaveable(record);
+  }
+
+  async function verifySaveable(record) {
+    if (record.checkBusy) return;
+    record.checkBusy = true;
+    try {
+      const response = await send({
+        type: 'content.canQuickSave',
+        media: { contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), urls: collectVideoSources(record.video).map((item) => item.url) },
+      });
+      record.canSave = response?.ok === true && response.saveable === true;
+    } catch { record.canSave = false; }
+    finally { record.checkBusy = false; }
+    if (!record.canSave) {
+      record.visible = false; record.host.classList.remove('visible'); record.host.style.display = 'none';
+    }
   }
 
   function scheduleHide(record) {
@@ -160,8 +183,12 @@
     if (!showOverlay || !video.isConnected) { host.style.display = 'none'; return; }
     const rect = video.getBoundingClientRect();
     const style = root.getComputedStyle(video);
-    const hasDirectSource = collectVideoSources(video).length > 0;
-    const usable = hasDirectSource && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0 && rect.width >= 140 && rect.height >= 80
+    // HLS/DASH players (including X) expose a blob: URL on the video even
+    // though the extension can still save the real stream from the network.
+    // The button belongs on every sufficiently visible video, not only on
+    // direct-file pages. If no saveable stream exists, clicking explains why.
+    const maySave = collectVideoSources(video).length > 0 || record.canSave !== false;
+    const usable = maySave && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0 && rect.width >= 140 && rect.height >= 80
       && rect.bottom > 4 && rect.right > 4 && rect.top < root.innerHeight - 4 && rect.left < root.innerWidth - 4;
     if (!usable) { host.style.display = 'none'; return; }
     host.style.display = 'block';
@@ -189,7 +216,7 @@
       const urls = collectVideoSources(record.video).map((item) => item.url);
       const response = await send({
         type: 'content.quickDownload',
-        media: { urls, blob: String(record.video.currentSrc || '').startsWith('blob:'), title: getVideoTitle(record.video, metadata()) },
+        media: { urls, contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), title: getVideoTitle(record.video, metadata()) },
       });
       if (!response?.ok) throw new Error(response?.error?.message || '无法开始下载，请点击工具栏图标重试');
       record.label.textContent = '已加入下载';
@@ -259,7 +286,7 @@
     for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8)) {
       try { jsonLd = findVideoJsonLd(JSON.parse(script.textContent || '')); if (jsonLd) break; } catch { /* malformed JSON-LD is common */ }
     }
-    const absolute = (value) => { try { const url = new URL(String(value || ''), location.href); return /^https?:$/.test(url.protocol) ? url.href : ''; } catch { return ''; } };
+    const absolute = (value) => { if (!value) return ''; try { const url = new URL(String(value), location.href); return /^https?:$/.test(url.protocol) ? url.href : ''; } catch { return ''; } };
     let thumb = jsonLd?.thumbnailUrl;
     if (Array.isArray(thumb)) thumb = thumb[0]; if (thumb && typeof thumb === 'object') thumb = thumb.url || thumb.contentUrl;
     const durationFromLd = parseIsoDuration(jsonLd?.duration);
@@ -280,7 +307,17 @@
     if (/(^|\.)(x|twitter)\.com$/.test(host)) {
       const article = video.closest('article') || video.closest('[data-testid="tweet"]');
       const text = article?.querySelector('[data-testid="tweetText"]')?.textContent;
-      if (clean(text)) return clean(text).slice(0, 200);
+      // A timeline can contain many video tweets. The page title is the same
+      // for all of them; author + tweet copy is the only useful local identity.
+      const handle = [...(article?.querySelectorAll('[data-testid="User-Name"] a[href^="/"]') || [])]
+        .map((link) => String(link.getAttribute('href') || '').split('/')[1] || '')
+        .find((value) => value && !['home', 'explore', 'search', 'i', 'notifications', 'messages'].includes(value));
+      if (clean(text)) {
+        const compact = clean(text);
+        const summary = [...compact].length > 110 ? `${[...compact].slice(0, 108).join('').trimEnd()}…` : compact;
+        return `${handle ? `@${handle}：` : ''}${summary}`.slice(0, 200);
+      }
+      if (handle) return `@${handle} 的视频`;
     }
     if (/(^|\.)youtube\.com$/.test(host)) {
       const title = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title yt-formatted-string, h1 yt-formatted-string')?.textContent;
@@ -298,25 +335,37 @@
   function buildSnapshot() {
     const pageMeta = metadata();
     const media = [];
+    const opaqueVideos = [];
     let opaqueCount = 0;
     for (const [video, record] of records) {
       if (!video.isConnected) continue;
       const sources = collectVideoSources(video);
       const isBlob = /^blob:/i.test(String(video.currentSrc || video.src || ''));
       if (isBlob || (video.currentSrc && sources.length === 0)) opaqueCount += 1;
-      if (!sources.length) continue;
       const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : pageMeta.duration;
       const width = video.videoWidth > 0 ? video.videoWidth : pageMeta.width;
       const height = video.videoHeight > 0 ? video.videoHeight : pageMeta.height;
       const poster = /^https?:/i.test(String(video.poster || '')) ? video.poster : pageMeta.poster;
       const title = getVideoTitle(video, pageMeta);
+      if (!sources.length) {
+        // MSE/blob players hide the real HLS/DASH URL behind a blob. Keep only
+        // local metadata, in visual order, so the background can pair these
+        // contexts with network-only stream candidates without guessing titles.
+        if (opaqueCount > 0 && (isBlob || video.currentSrc)) {
+          opaqueVideos.push({
+            id: record.id, title, poster, duration, width, height,
+            playing: !video.paused && !video.ended,
+          });
+        }
+        continue;
+      }
       sources.forEach((source, index) => media.push({
         url: source.url, mimeType: source.mimeType, title, poster, duration, width, height, isCurrent: index === 0,
       }));
     }
     return {
       type: 'content.mediaSnapshot', pageUrl: location.href, pageTitle: pageMeta.title || document.title,
-      pageMeta, media: media.slice(0, 24), opaqueCount,
+      pageMeta, media: media.slice(0, 24), opaqueVideos: opaqueVideos.slice(0, 24), opaqueCount,
     };
   }
 

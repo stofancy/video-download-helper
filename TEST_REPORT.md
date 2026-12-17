@@ -13,6 +13,7 @@
 | 真实 Chromium 扩展端到端 | `node tests/e2e/run.mjs` | **13 / 13 通过**，约 19 秒 |
 | Chrome 真实保存位置检查 | `node tests/e2e/filename-check.mjs` | **通过** |
 | Service Worker 重启恢复（故障注入） | `node tests/e2e/recovery.mjs` | **通过**：成品 Blob 就绪且尚未交给 Chrome 时强制停止 worker；新 worker 接管同一 Blob 并完成保存，恰好 1 个可播放文件；同时断言活动期间工具栏图标真实显示百分比角标与动态 tooltip |
+| X 多视频归属 + 视频悬浮按钮（合成 x.com 源） | `node tests/e2e/x-attribution.mjs` | **通过**：3 条 blob video + 3 条 HLS 请求分别归属到各自 @handle 与推文正文；悬停并点击第二条视频的悬浮按钮，创建任务只指向第二条推文的流；无共享标题回退、无伪造 poster |
 | 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播 |
 | Windows 已安装扩展冒烟（额外） | `VDH_CDP=… VDH_DOWNLOAD_DIR_WSL=… npm run test:installed` | **通过**：直链 / HLS 180p / DASH 分离轨均落盘；额外复现并覆盖了全新配置首次下载超时的重试路径（§3.4） |
 
@@ -127,6 +128,16 @@ manifestErrors: 0               runtimeErrors: 0
 4. 打开扩展页面产生新事件唤醒新 worker。它从 `engine.state` 读到现成 Blob，按同一任务继续交给 Chrome。断言任务原 id 最终 `completed`、`error=null`、有真实 `downloadId`；测试临时下载目录里恰好一个 773,643 字节文件；ffprobe：H.264 640×360 + AAC，3 s；无 service worker 错误。
 
 旧实现同一注入会得到 `failed / INTERRUPTED`、`blobUrl=null`、0 个文件（已实际复现）；修复后通过。恢复逻辑也保证重复的 `engine.completed` 不会创建第二个下载。
+
+### 3.6 X 不透明视频上下文归属与视频悬浮按钮（v1.0.3）
+
+真实使用 X 时观察到：单帖下载成功，但 blob/MSE 视频没有可直接读取的 HTTP DOM 源，网络侧 HLS 候选只能回退到页面 og:title；搜索结果页甚至会把多条不同作者的视频都显示为同一个搜索页标题。
+
+修复分两层：内容脚本为没有 HTTP 来源的 `<video>` 收集局部上下文（推文所属 `article` 的 @handle + 正文摘要，截断并清洗）；后台按视觉顺序把这些上下文与网络侧 HLS/DASH 候选一一对应。另修复无封面页面把当前 URL 当 poster 的回退错误。
+
+确定性回归脚本：[x-attribution.mjs](tests/e2e/x-attribution.mjs)。在隔离 Chrome 中把 `https://x.com/x-attribution-fixture` 的文档与三个 HLS 路径全部由 Playwright route 本地应答，不向 x.com 发真实请求。页面包含三条带 `data-testid="tweet"`、`User-Name`、`tweetText` 与 blob `<video>` 的卡片，脚本按顺序请求三条 HLS。扩展弹窗恰好出现 3 张 HLS 卡片，分别包含各自的 `@handle` 与正文，且不含共享 og:title；注册表中三个不透明视频的 poster 均为空。随后测试真实悬停第二条推文的 `<video>`，后台通过 `content.canQuickSave` 确认该 contextId 可保存后按钮显现；真实点击该按钮，创建的任务 `source.url` 只匹配 `bob-hls.m3u8`，标题包含 `@bob_clips` 与该条正文。测试已纳入 `npm run test:e2e`。
+
+**验证边界：** v1.0.1 真实 X 下载是实网证据；v1.0.3 归属与悬浮按钮由本地合成 x.com 源回归验证。自动化当时用户正在使用日常 Chrome，未抢占其窗口做第二次真实 X 操作；真实时间线（尤其懒加载/虚拟列表及视频顺序变化）仍应纳入后续人工/公开样例验收。无公开流的 blob-only 夹具仍由原 E2E 断言：不会留下悬浮按钮或假候选。
 
 ## 4. 产物验证口径
 

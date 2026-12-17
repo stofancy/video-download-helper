@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Video Download Helper",
   "short_name": "VDH",
-  "version": "1.0.1",
+  "version": "1.0.3",
   "description": "在本机保存网页中可播放的视频：支持直链、HLS 与 DASH，自动合并音视频。无服务器、不上传链接。",
   "minimum_chrome_version": "116",
   "icons": {
