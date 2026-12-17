@@ -8,7 +8,7 @@ import {
 import { buildDownloadPath, sanitizeFilename } from '../shared/naming.js';
 import { evaluateStreamBudget } from '../shared/budget.js';
 import {
-  ACTIVE_BADGE_COLOR, DEFAULT_ACTION_TITLE, IDLE_BADGE_COLOR, summarizeToolbar,
+  ACTIVE_BADGE_COLOR, DEFAULT_ACTION_TITLE, FAILURE_BADGE_COLOR, IDLE_BADGE_COLOR, SUCCESS_BADGE_COLOR, summarizeToolbar,
 } from '../shared/toolbar.js';
 import {
   closeOffscreenIfIdle, engineCancel, engineGetState, engineInspect, engineRelease, engineStart, hasOffscreenDocument,
@@ -27,6 +27,8 @@ let inspectingCount = 0;
 let offscreenCloseTimer = null;
 let jobsBroadcastTimer = null;
 let toolbarRender = Promise.resolve();
+let toolbarNotice = null;
+let toolbarNoticeTimer = null;
 const tabChangeTimers = new Map();
 const syncingDownloads = new Set();
 const adoptingEngineOutput = new Set();
@@ -63,7 +65,7 @@ registerWebRequestListeners();
 // tab events or by stale asynchronous renders.
 function refreshToolbarStatus() {
   toolbarRender = toolbarRender.catch(() => {}).then(async () => {
-    let summary = summarizeToolbar(getJobsInternal());
+    let summary = summarizeToolbar(getJobsInternal(), toolbarNotice);
     let candidateCount = 0;
     if (summary.state === 'idle') {
       try {
@@ -74,11 +76,17 @@ function refreshToolbarStatus() {
         }
       } catch { candidateCount = 0; }
       // Work may have started while candidates were being merged.
-      summary = summarizeToolbar(getJobsInternal());
+      summary = summarizeToolbar(getJobsInternal(), toolbarNotice);
     }
     if (chrome.action.setBadgeTextColor) await chrome.action.setBadgeTextColor({ color: '#ffffff' });
     if (summary.state === 'active') {
       await chrome.action.setBadgeBackgroundColor({ color: ACTIVE_BADGE_COLOR });
+      await chrome.action.setTitle({ title: summary.title });
+      await chrome.action.setBadgeText({ text: summary.badgeText });
+      return;
+    }
+    if (summary.state === 'completed' || summary.state === 'failed') {
+      await chrome.action.setBadgeBackgroundColor({ color: summary.state === 'completed' ? SUCCESS_BADGE_COLOR : FAILURE_BADGE_COLOR });
       await chrome.action.setTitle({ title: summary.title });
       await chrome.action.setBadgeText({ text: summary.badgeText });
       return;
@@ -88,6 +96,25 @@ function refreshToolbarStatus() {
     await chrome.action.setBadgeText({ text: candidateCount ? (candidateCount > 99 ? '99+' : String(candidateCount)) : '' });
   }).catch(() => {});
   return toolbarRender;
+}
+
+function clearToolbarNotice(refresh = true) {
+  if (toolbarNoticeTimer) { clearTimeout(toolbarNoticeTimer); toolbarNoticeTimer = null; }
+  const had = toolbarNotice !== null;
+  toolbarNotice = null;
+  if (refresh && had) refreshToolbarStatus();
+}
+
+function setToolbarNotice(type, job) {
+  if (toolbarNoticeTimer) { clearTimeout(toolbarNoticeTimer); toolbarNoticeTimer = null; }
+  toolbarNotice = { type, jobId: job?.id || null, title: String(job?.title || '视频').slice(0, 120) };
+  if (type === 'completed') {
+    const jobId = toolbarNotice.jobId;
+    toolbarNoticeTimer = setTimeout(() => {
+      if (toolbarNotice?.jobId === jobId && toolbarNotice?.type === 'completed') { toolbarNotice = null; refreshToolbarStatus(); }
+    }, 5000);
+  }
+  refreshToolbarStatus();
 }
 
 async function getSettings() {
@@ -216,6 +243,7 @@ function createJobFromParams(params) {
 
 async function enqueueJob(params) {
   const job = createJobFromParams(params);
+  clearToolbarNotice(false);
   addJob(job); emitJobsSoon(); await flushJobStore();
   try {
     // Keep the message event alive until Chrome has accepted the download (or
@@ -377,14 +405,14 @@ async function failJob(jobId, error) {
   };
   updateJob(jobId, { status: 'failed', error: normalized, cancelRequested: false });
   if (job.blobUrl) { await engineRelease(jobId); updateJob(jobId, { blobUrl: null }); }
-  await flushJobStore().catch(() => {}); emitJobsNow(); scheduleEngineClose(1600);
+  await flushJobStore().catch(() => {}); setToolbarNotice('failed', getJob(jobId) || job); emitJobsNow(); scheduleEngineClose(1600);
 }
 
 async function markJobCanceled(jobId) {
   const job = getJob(jobId); if (!job || TERMINAL_STATUSES.includes(job.status)) return;
   updateJob(jobId, { status: 'canceled', error: null, cancelRequested: false, engineAccepted: false });
   if (job.blobUrl) { await engineRelease(jobId); updateJob(jobId, { blobUrl: null }); }
-  await flushJobStore().catch(() => {}); emitJobsNow(); scheduleEngineClose(1600);
+  clearToolbarNotice(false); await flushJobStore().catch(() => {}); emitJobsNow(); scheduleEngineClose(1600);
 }
 
 async function syncDownloadItem(job) {
@@ -404,7 +432,7 @@ async function syncDownloadItem(job) {
       });
       const updated = getJob(job.id);
       if (updated?.blobUrl) { updateJob(job.id, { blobUrl: null }); await engineRelease(job.id); }
-      await flushJobStore().catch(() => {}); emitJobsNow(); scheduleEngineClose(1600); return;
+      await flushJobStore().catch(() => {}); setToolbarNotice('completed', updated || job); emitJobsNow(); scheduleEngineClose(1600); return;
     }
     if (item.state === 'interrupted') {
       const code = String(item.error || 'INTERRUPTED');
@@ -615,7 +643,10 @@ async function handleMessage(message, sender) {
   }
   if (type === 'content.quickDownload') return handleQuickDownload(sender?.tab, sender?.frameId || 0, message.media);
   if (type === 'content.canQuickSave') return canQuickSave(sender?.tab, message.media);
-  if (type === 'jobs.list') return { ok: true, jobs: listPublicJobs() };
+  if (type === 'jobs.list') {
+    if (toolbarNotice?.type === 'failed') clearToolbarNotice();
+    return { ok: true, jobs: listPublicJobs() };
+  }
   if (type === 'settings.get') return { ok: true, settings: await getSettings() };
   if (type === 'settings.set') return { ok: true, settings: await saveSettings(message.settings || message.value || {}) };
   if (type === 'jobs.clearFinished') { const removed = clearFinishedJobs(); await flushJobStore().catch(() => {}); emitJobsNow(); return { ok: true, removed, jobs: listPublicJobs() }; }
@@ -696,7 +727,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   const timer = tabChangeTimers.get(tabId); if (timer) { clearTimeout(timer); tabChangeTimers.delete(tabId); }
   handleTabRemoved(tabId).catch(() => {});
 });
-chrome.tabs.onActivated.addListener(({ tabId }) => scheduleTabChange(tabId));
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  // Seeing another page is an acknowledgement of the transient success mark.
+  // Failures stay visible until the user opens the extension popup/jobs list.
+  if (toolbarNotice?.type === 'completed') clearToolbarNotice(false);
+  scheduleTabChange(tabId);
+});
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.title || changeInfo.url || changeInfo.status === 'complete') scheduleTabChange(tabId);
 });

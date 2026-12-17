@@ -34,3 +34,16 @@ test('progress is clamped for malformed job values', () => {
   assert.equal(summarizeToolbar([{ status: 'downloading', progress: 9, title: 'x' }]).badgeText, '99%');
   assert.equal(summarizeToolbar([{ status: 'downloading', progress: 'not-a-number', title: 'x' }]).badgeText, '0%');
 });
+
+test('completion and failure notices are ambient, distinct, and lower priority than active work', () => {
+  const done = summarizeToolbar([{ status: 'completed', title: 'clip done' }], { type: 'completed', title: 'clip done' });
+  assert.equal(done.state, 'completed'); assert.equal(done.badgeText, '✓'); assert.match(done.title, /已保存到下载目录 — clip done/);
+  const failed = summarizeToolbar([{ status: 'failed', title: 'clip bad' }], { type: 'failed', title: 'clip bad' });
+  assert.equal(failed.state, 'failed'); assert.equal(failed.badgeText, '!'); assert.match(failed.title, /下载失败 — clip bad/);
+  const active = summarizeToolbar([{ status: 'processing', progress: 0.5, title: 'new' }], { type: 'failed', title: 'old' });
+  assert.equal(active.state, 'active'); assert.equal(active.badgeText, '50%');
+});
+
+test('no notice returns idle even when recent history contains terminal jobs', () => {
+  assert.equal(summarizeToolbar([{ status: 'completed', title: 'x' }, { status: 'failed', title: 'y' }]).state, 'idle');
+});

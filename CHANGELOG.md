@@ -6,6 +6,14 @@
 
 _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
+## [1.1.1] - 2026-12-18
+
+### Added
+
+- **工具栏结果反馈**：保存完成短暂显示绿色 `✓` 和「已保存到下载目录」tooltip，切换页面/5 秒后恢复；失败显示红色 `!` 和失败标题，持续到用户打开扩展 popup 查看（或开始新任务）。运行中任务始终优先于终态提示。
+
+[1.1.1]: https://github.com/stofancy/video-download-helper/releases/tag/v1.1.1
+
 ## [1.1.0] - 2026-12-18
 
 ### Added
@@ -81,5 +89,5 @@ _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
 - HLS/DASH 成片整体驻留内存，长视频/4K 未保证；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
-[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.1...HEAD
 [1.0.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.0

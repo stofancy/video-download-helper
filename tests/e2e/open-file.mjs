@@ -17,6 +17,11 @@ try {
   await page.locator('.vdh-save').click({ force: true });
   const created = await waitForNewJob(sw, before); const done = await waitForTerminalJob(sw, created.id);
   assert.equal(done.status, 'completed', JSON.stringify(done.error)); assert.ok(Number.isInteger(done.downloadId));
+  const notice = await waitFor(async () => {
+    const value = await sw.evaluate(async () => ({ text: await chrome.action.getBadgeText({}), title: await chrome.action.getTitle({}) }));
+    return value.text === '✓' ? value : null;
+  }, { timeout: 3000, label: '完成后工具栏短暂显示 ✓ 与已保存 tooltip' });
+  assert.match(notice.title, /已保存到下载目录/);
   const popup = await openPopup(app.context, app, tabId);
   await waitFor(async () => (await popup.locator('#tab-jobs').innerText()).includes('下载记录'), { label: 'popup ready' });
   await popup.locator('#tab-jobs').click();
