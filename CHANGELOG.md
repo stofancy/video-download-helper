@@ -6,6 +6,18 @@
 
 _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
+## [1.1.5] - 2026-12-18
+
+### Fixed
+
+- **X 悬浮按钮不再因首次悬停过早而永久消失**：真实时间线中视频常先以 blob 出现，HLS 清单稍后才登记；旧逻辑首次 `canQuickSave` 返回 false 后会一直缓存 false，之后即使流映射已到达，按钮也不再出现（且只在鼠标事件命中 video 时才重置）。现在改为未确认时不闪烁显示，失败后对停留指针每 1.5 秒静默重查，指针重新经过后立即重试；确认有对应流才显示，延迟离开也不会误弹按钮。
+
+### Tests
+
+- 仅 E2E：合成 x.com 延迟页在 blob 就绪时先不请求 HLS，指针移到透明覆盖层上等待 400ms 断言没有假按钮；1.5 秒后页面才请求 `late-hls.m3u8`，不移动鼠标等待改版重试显现按钮，点击后任务只指向该延迟清单。旧实现会永久隐藏，本场景失败。
+
+[1.1.5]: https://github.com/stofancy/video-download-helper/releases/tag/v1.1.5
+
 ## [1.1.4] - 2026-12-18
 
 ### Fixed
@@ -127,5 +139,5 @@ _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
 - HLS/DASH 成片整体驻留内存，长视频/4K 未保证；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
-[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.4...HEAD
+[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.5...HEAD
 [1.0.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.0

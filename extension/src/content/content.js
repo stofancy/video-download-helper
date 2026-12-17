@@ -109,7 +109,7 @@
       video, host, shadow, button, label, toast, hideTimer: null, toastTimer: null, visible: false,
       busy: false, lastSrc: video.currentSrc || video.src || '',
       id: globalThis.crypto?.randomUUID ? crypto.randomUUID() : `vdh-video-${Date.now().toString(36)}-${nextVideoId++}`,
-      canSave: null, checkBusy: false,
+      canSave: null, checkBusy: false, retryCheckAt: 0, retryTimer: null,
     };
     button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); quickDownload(record); });
     button.addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -128,7 +128,8 @@
 
   function resetButton(record) {
     record.busy = false; record.button.disabled = false; record.label.textContent = '保存视频';
-    record.canSave = null;
+    record.canSave = null; record.retryCheckAt = 0;
+    clearTimeout(record.retryTimer); record.retryTimer = null;
   }
 
   function overlayMarkup() {
@@ -148,31 +149,58 @@
     </style><button class="vdh-btn vdh-save" type="button" aria-label="保存此视频" title="用 Video Download Helper 保存此视频"><svg class="vdh-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0 4.2-4.2M12 14.5l-4.2-4.2M5 19.2h14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="vdh-label">保存视频</span></button><div class="vdh-toast" role="status" aria-live="polite" hidden></div>`;
   }
 
-  function show(record) {
+  function reveal(record) {
     if (!showOverlay) return;
     clearTimeout(record.hideTimer);
+    clearTimeout(record.retryTimer); record.retryTimer = null;
     if (!record.video.isConnected) return;
-    const direct = collectVideoSources(record.video).length > 0;
-    if (!direct) record.canSave = null;
     record.visible = true;
     updatePosition(record);
     record.host.classList.add('visible');
-    if (!direct) verifySaveable(record);
+  }
+
+  function show(record) {
+    if (!showOverlay || !record.video.isConnected) return;
+    clearTimeout(record.hideTimer);
+    const direct = collectVideoSources(record.video).length > 0;
+    if (direct) { record.canSave = null; reveal(record); return; }
+    if (record.canSave === true) { reveal(record); return; }
+    if (record.checkBusy) return;
+    // A first hover often happens before the network registry has seen the
+    // manifest (or before an X timeline has loaded this row's HLS). Do not
+    // cache that temporary false forever: retry on later pointer movement.
+    if (record.canSave === false && Date.now() < record.retryCheckAt) return;
+    verifySaveable(record);
   }
 
   async function verifySaveable(record) {
     if (record.checkBusy) return;
     record.checkBusy = true;
+    let saveable = false;
     try {
       const response = await send({
         type: 'content.canQuickSave',
         media: { contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), urls: collectVideoSources(record.video).map((item) => item.url) },
       });
-      record.canSave = response?.ok === true && response.saveable === true;
-    } catch { record.canSave = false; }
+      saveable = response?.ok === true && response.saveable === true;
+    } catch { saveable = false; }
     finally { record.checkBusy = false; }
-    if (!record.canSave) {
+    record.canSave = saveable; record.retryCheckAt = Date.now() + 1500;
+    const pointerInside = () => {
+      const rect = record.video.getBoundingClientRect();
+      return Boolean(pointerPoint) && pointerPoint.x >= rect.left && pointerPoint.x <= rect.right && pointerPoint.y >= rect.top && pointerPoint.y <= rect.bottom;
+    };
+    if (saveable) {
+      // Only reveal if the pointer is still over this video (or it was already
+      // being shown via a native mouseenter/focus path).
+      if (record.visible || pointerInside()) reveal(record);
+    } else {
       record.visible = false; record.host.classList.remove('visible'); record.host.style.display = 'none';
+      // If the user keeps the pointer on this video (common on X timelines where
+      // the manifest arrives after first hover), silently re-check after the
+      // cooldown instead of leaving a permanently hidden overlay.
+      clearTimeout(record.retryTimer);
+      record.retryTimer = root.setTimeout(() => { record.retryTimer = null; if (pointerInside()) show(record); }, 1500);
     }
   }
 
@@ -218,7 +246,7 @@
         const rect = record.video.getBoundingClientRect();
         const inside = pointerPoint.x >= rect.left && pointerPoint.x <= rect.right && pointerPoint.y >= rect.top && pointerPoint.y <= rect.bottom;
         if (inside) {
-          if (!record.visible && record.canSave !== false && rect.width >= 140 && rect.height >= 80) show(record);
+          if (!record.visible && rect.width >= 140 && rect.height >= 80) show(record);
         } else if (record.visible) scheduleHide(record);
       }
     });

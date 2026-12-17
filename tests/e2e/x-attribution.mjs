@@ -60,5 +60,27 @@ try {
   const focusedState = await waitFor(async () => { const stored = await sw.evaluate(async (id) => await chrome.storage.session.get('vdh.tab.v1:' + id), focusedTab.id); const value = stored['vdh.tab.v1:' + focusedTab.id]; return value && value.network?.length >= 1 && value.domFrames?.['0']?.opaqueVideos?.length === 1 ? value : null; }, { timeout: 10000, label: 'focused fallback snapshot' });
   assert.equal(focusedState.domFrames['0'].opaqueVideos[0].title, '@solo_dev：' + soloText);
   assert.equal(focusedState.domFrames['0'].opaqueVideos[0].poster, '', 'no shared generic poster on focused page');
-  console.log('PASS synthetic X timeline attributed three opaque videos, overlay click downloaded matching stream, focused fallback attributed solo tweet');
+  // Real X timelines load manifests after the first hover and replace rows.
+  // Hover a blob video before its HLS exists; the button must stay hidden then
+  // appear once the mapping arrives without requiring a full page reload.
+  const lateUrl = 'https://x.com/late_dev/status/54321';
+  const lateText = 'A late-loading X video should show its save button after its HLS manifest arrives';
+  await app.context.route(lateUrl, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: `<!doctype html><html><head><title>Home / X</title></head><body><style>.wrap{position:relative;display:inline-block}.cover{position:absolute;inset:0;z-index:5}</style><article data-testid="tweet"><div data-testid="User-Name"><a href="/late_dev">@late_dev</a></div><div data-testid="tweetText">${lateText}</div><div class="wrap"><video muted playsinline></video><div class="cover"></div></div></article><script>const v=document.querySelector('video');v.src=URL.createObjectURL(new Blob([new Uint8Array([0,0,0,16,102,116,121,112])],{type:'video/mp4'}));setTimeout(()=>fetch('/media/late-hls.m3u8',{cache:'no-store'}).catch(()=>{}),1500);</script></body></html>` }));
+  const latePage = await app.context.newPage(); await latePage.setViewportSize({ width: 1000, height: 800 }); await latePage.goto(lateUrl, { waitUntil: 'domcontentloaded' });
+  await waitFor(() => latePage.evaluate(() => document.querySelector('video')?.currentSrc?.startsWith('blob:') === true), { timeout: 5000, label: 'late-mapping blob video ready' });
+  const lateBox = await latePage.locator('video').boundingBox();
+  const lateX = Math.round(lateBox.x + lateBox.width / 2); const lateY = Math.round(lateBox.y + lateBox.height / 2);
+  assert.match(await latePage.evaluate(([x, y]) => document.elementFromPoint(x, y)?.className || '', [lateX, lateY]), /cover/, 'late-mapping hover goes through a covering layer');
+  await latePage.mouse.move(lateX, lateY);
+  await delay(400);
+  assert.equal(await latePage.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === true), false, 'before any HLS exists, no fake save button is shown');
+  const lateTab = await waitFor(async () => { const tabsNow = await sw.evaluate(async () => (await chrome.tabs.query({})).map((t) => ({ id: t.id, url: t.url || '' }))); return tabsNow.find((t) => t.url === lateUrl) || null; }, { timeout: 5000, label: 'late-mapping tab' });
+  await waitFor(async () => { const stored = await sw.evaluate(async (id) => await chrome.storage.session.get('vdh.tab.v1:' + id), lateTab.id); const value = stored['vdh.tab.v1:' + lateTab.id]; return Boolean(value && value.network?.some((item) => /late-hls\.m3u8$/.test(item.url)) && value.domFrames?.['0']?.opaqueVideos?.length === 1); }, { timeout: 10000, label: 'late HLS manifest recorded in tab registry' });
+  // Pointer has remained over the video while the manifest arrived. The overlay must recover; later pointer movement also retries immediately.
+  const lateVisible = await waitFor(async () => await latePage.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === true), { timeout: 5000, label: 'sticky-false hover recovered after HLS mapping arrived' });
+  assert.equal(lateVisible, true);
+  await latePage.locator('.vdh-save').click({ force: true });
+  const lateJobs = await sw.evaluate(async () => { const stored = await chrome.storage.local.get('vdh.jobs.v1'); return stored['vdh.jobs.v1'] || []; });
+  assert.ok(lateJobs.some((item) => item.kind === 'hls' && item.title.includes('@late_dev')), JSON.stringify(lateJobs.map((item) => item.title)));
+  console.log('PASS synthetic X timeline attributed three opaque videos, overlay click downloaded matching stream, focused fallback attributed solo tweet, delayed HLS mapping recovered hover');
 } finally { await app.close(); }

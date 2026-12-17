@@ -14,6 +14,7 @@
 | Chrome 真实保存位置检查 | `node tests/e2e/filename-check.mjs` | **通过** |
 | Service Worker 重启恢复（故障注入） | `node tests/e2e/recovery.mjs` | **通过**：成品 Blob 就绪且尚未交给 Chrome 时强制停止 worker；新 worker 接管同一 Blob 并完成保存，恰好 1 个可播放文件；同时断言活动期间工具栏图标真实显示百分比角标与动态 tooltip |
 | X 多视频归属 + 独立缩略图 + 覆盖层上的悬浮按钮（合成 x.com 源） | `node tests/e2e/x-attribution.mjs` | **通过**：3 条 blob video + 3 条 HLS 请求分别归属到各自 @handle、正文与各自 poster（非共享 logo）；每个 video 上有拦截指针的透明层，先断言 `elementFromPoint` 命中覆盖层，再以真实指针坐标悬停并点击第二条视频的悬浮按钮，创建任务只指向第二条推文的流；focused permalink 视频在 article 外仍正确归属 @solo_dev |
+| X 延迟到达的 HLS 映射（悬停早于清单） | `node tests/e2e/x-attribution.mjs` 延迟子场景 | **通过**：首次指针在覆盖层上悬停时无 HLS，断言不显示假按钮；1.5s 后页面才请求清单，不移动鼠标等待静默重试显现按钮，真实点击创建对应 @late_dev HLS 任务。v1.1.4 的持久 false 缓存会永久隐藏，v1.1.5 修复 |
 | 打开文件用户手势 | `node tests/e2e/open-file.mjs` | **通过**：真实点击完成的「打开文件」，popup realm 记录 `chrome.downloads.open(savedDownloadId)` 且 `navigator.userActivation.isActive===true`；无错误 toast |
 | 超大 HLS 预算拦截 + 失败反馈 + 覆盖后重试 | `node tests/e2e/budget-guard.mjs` | **通过**：真实页面声明 4 Gbps × 3 s；默认 1 GB 时任务 `failed/SIZE_BUDGET_EXCEEDED`，工具栏红色 `!`，打开 popup 后清除；**0 个 `.ts` 请求、0 个文件**。通过真实 options 表单改为不限制并重试，下载分片并落盘 1 个可播放 H.264+AAC/640×360/3 s MP4 |
 | 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播 |
@@ -130,6 +131,12 @@ manifestErrors: 0               runtimeErrors: 0
 修复分两层：内容脚本为没有 HTTP 来源的 `<video>` 收集局部上下文（推文所属 `article` 的 @handle + 正文摘要，截断并清洗）；后台按视觉顺序把这些上下文与网络侧 HLS/DASH 候选一一对应。另修复无封面页面把当前 URL 当 poster 的回退错误。
 
 确定性回归脚本：[x-attribution.mjs](tests/e2e/x-attribution.mjs)。在隔离 Chrome 中把 `https://x.com/x-attribution-fixture` 的文档与三个 HLS 路径全部由 Playwright route 本地应答，不向 x.com 发真实请求。页面包含三条带 `data-testid="tweet"`、`User-Name`、`tweetText` 与 blob `<video>` 的卡片，脚本按顺序请求三条 HLS。扩展弹窗恰好出现 3 张 HLS 卡片，分别包含各自的 `@handle` 与正文，且不含共享 og:title；注册表中三个不透明视频的 poster 均为空。每个 `<article>` 还带不同的 `tweetPhoto` 图片，断言三个不透明视频上下文分别拿到各自的 poster，绝不是页面级共享 X logo。合成页面随后在每条 `<video>` 上覆盖透明 `.click-layer` 模拟真实播放器控件层，先断言指针命中的是该覆盖层而非 video，再按真实鼠标坐标移动；v1.1.4 改用根节点 `pointermove` 几何命中后才通过（旧 mouseenter 实现会失败）。后台通过 `content.canQuickSave` 确认第二条 contextId 可保存后按钮显现；真实点击该按钮，创建的任务 `source.url` 只匹配 `bob-hls.m3u8`，标题包含 `@bob_clips` 与该条正文。测试再打开 focused permalink 变体：唯一推文正文/作者在 article 中，而 blob video 在 article 外；扩展仍正确得到 `@solo_dev：…`，且没有共享封面。测试已纳入 `npm run test:e2e`。
+
+### 3.6.1 悬停早于流映射的 X 悬浮按钮（v1.1.5）
+
+真实时间线先渲染 blob 视频、稍后才发起 HLS 请求。若用户第一次移动鼠标时清单尚未登记，`content.canQuickSave` 返回 false；v1.1.4 把这个 false 永久缓存，之后只在原生 video `mouseenter` 时重置，而真实 X 的透明控制层使该事件永远不触发。v1.1.5 改为：未确认前不乐观显示；失败后记录冷却期，对停留指针每 1.5 秒静默重查，新的指针移动在冷却期后立即重查，确认后才显示。
+
+E2E 的 `/late_dev/status/54321` 页面先只生成 blob video，1.5 秒后才 `fetch(late-hls.m3u8)`；测试把真实鼠标移至覆盖层中心并等待 400ms，断言按钮不存在（不显示假按钮）；等扩展 tab registry 真正记录到该清单后，不移动鼠标等待按钮自行显现，再点击并断言创建了 `@late_dev` 的 HLS 任务。旧的持久 false 缓存会卡死，v1.1.5 通过。验证边界仍是合成 x.com 源，不代表已在真实登录 X 时间线逐条验证。
 
 **验证边界：** v1.0.1 真实 X 下载是实网证据；v1.1.2 归属、独立缩略图与悬浮按钮由本地合成 x.com 源回归验证。自动化当时用户正在使用日常 Chrome，未抢占其窗口做第二次真实 X 操作；真实时间线（尤其懒加载/虚拟列表及视频顺序变化）仍应纳入后续人工/公开样例验收。无公开流的 blob-only 夹具仍由原 E2E 断言：不会留下悬浮按钮或假候选。
 
