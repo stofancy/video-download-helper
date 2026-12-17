@@ -6,6 +6,18 @@
 
 _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
+## [1.1.4] - 2026-12-18
+
+### Fixed
+
+- **X 悬浮保存按钮在真实播放器覆盖层上也能显现**：旧逻辑只监听 `<video>` 的 `mouseenter`，但 X 在视频上方放置透明点击/控制层，真实鼠标事件从不以 video 为 target，因此按钮虽然注入 DOM 却一直 opacity:0。改为在根节点捕获 `pointermove`，按指针坐标对可见视频矩形做几何命中；支持指针越过覆盖层进入按钮并保持，离开视频/页面才隐藏。Bilibili 仍属于尚未适配的站点，不会显示一个无法交付的假保存按钮。
+
+### Tests
+
+- 仅 E2E：合成 x.com 三视频页面在每个 video 上增加拦截指针的透明 `.click-layer`，先断言 `elementFromPoint` 命中的是覆盖层而不是 video，再用真实鼠标坐标移动并断言第二条推文按钮显现、点击后仍只创建对应 HLS 任务。旧实现该场景必然失败。
+
+[1.1.4]: https://github.com/stofancy/video-download-helper/releases/tag/v1.1.4
+
 ## [1.1.3] - 2026-12-18
 
 ### Changed — 纯端到端交付
@@ -115,5 +127,5 @@ _暂无。后续改动先记录在此，发布时移动到对应版本。_
 
 - HLS/DASH 成片整体驻留内存，长视频/4K 未保证；真实站点、更多编码/音轨与跨浏览器支持未验证。详见 [ROADMAP.md](ROADMAP.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
-[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.3...HEAD
+[Unreleased]: https://github.com/stofancy/video-download-helper/compare/v1.1.4...HEAD
 [1.0.0]: https://github.com/stofancy/video-download-helper/releases/tag/v1.0.0
