@@ -225,9 +225,19 @@ export async function setDomSnapshot(tabId, frameId, payload) {
       height: sanitizeNumber(item.height, 1, 20_000), mimeType, isCurrent: item.isCurrent === true,
     });
   }
+  const opaqueVideos = [];
+  for (const item of Array.isArray(payload?.opaqueVideos) ? payload.opaqueVideos.slice(0, 24) : []) {
+    const title = String(item?.title || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!title) continue;
+    opaqueVideos.push({
+      title, poster: normalizeHttpUrl(item?.poster) || '',
+      duration: sanitizeNumber(item?.duration, 0.001, 31_536_000), width: sanitizeNumber(item?.width, 1, 20_000),
+      height: sanitizeNumber(item?.height, 1, 20_000), playing: item?.playing === true,
+    });
+  }
   state.domFrames[String(safeFrame)] = {
     pageUrl, pageTitle: String(payload?.pageTitle || '').slice(0, 240).trim(), pageMeta: sanitizeMeta(payload?.pageMeta),
-    media, opaqueCount: Math.max(0, Math.min(100, Number(payload?.opaqueCount) || 0)), updatedAt: now(),
+    media, opaqueVideos, opaqueCount: Math.max(0, Math.min(100, Number(payload?.opaqueCount) || 0)), updatedAt: now(),
   };
   const frameKeys = Object.keys(state.domFrames);
   for (const key of frameKeys) {
@@ -268,6 +278,19 @@ export async function getMergedCandidates(tabId, tabInfo = {}) {
   const pageMeta = topFrame.pageMeta || {};
   const topTitle = topFrame.pageTitle || tabInfo.title || '网页视频';
   const networkByUrl = new Map(state.network.map((item) => [item.url, item]));
+  // A loaded master playlist makes its child media/audio playlists redundant.
+  const childUrls = new Set();
+  for (const info of Object.values(state.hlsInfo)) {
+    if (info?.master && Array.isArray(info.refs)) for (const ref of info.refs) childUrls.add(ref);
+  }
+  // Blob-only players expose no URL in the DOM. Pair their visual-order local
+  // contexts with network-only stream candidates so X-like timelines get a
+  // distinct author/copy identity for each row instead of one page title.
+  const opaqueContexts = frames.flatMap(([frameKey, frame]) => (frame.opaqueVideos || []).map((item) => ({
+    ...item, frameId: Number(frameKey) || 0,
+    pageUrl: normalizeHttpUrl(frame.pageUrl) || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '',
+  })));
+  let opaqueIndex = 0;
   const map = new Map();
   for (const [frameKey, frame] of frames) {
     for (const item of frame.media || []) {
@@ -292,20 +315,19 @@ export async function getMergedCandidates(tabId, tabInfo = {}) {
   for (const network of state.network) {
     if (dismissed.has(network.url)) continue;
     if (map.has(network.url)) continue;
+    const isVisibleStream = (network.kind === MEDIA_KIND.HLS || network.kind === MEDIA_KIND.DASH)
+      && !(network.kind === MEDIA_KIND.HLS && childUrls.has(network.url));
+    const context = isVisibleStream && opaqueContexts[opaqueIndex] ? opaqueContexts[opaqueIndex++] : null;
     const fileTitle = network.fileName ? network.fileName.replace(/\.[a-z0-9]{2,5}$/i, '') : '';
     map.set(network.url, {
       url: network.url, kind: network.kind, source: 'network', mimeType: network.mimeType || '', size: network.size || null,
-      fileName: network.fileName || '', width: pageMeta.width || null, height: pageMeta.height || null,
-      duration: pageMeta.duration || null, poster: pageMeta.poster || null,
-      title: fileTitle || pageMeta.title || topTitle || '网页视频', isCurrent: false, frameId: network.frameId || 0,
+      fileName: network.fileName || '', width: context?.width || pageMeta.width || null, height: context?.height || pageMeta.height || null,
+      duration: context?.duration || pageMeta.duration || null, poster: context?.poster || pageMeta.poster || null,
+      title: context?.title || fileTitle || pageMeta.title || topTitle || '网页视频', isCurrent: context?.playing === true,
+      frameId: context?.frameId ?? (network.frameId || 0),
       firstSeen: network.firstSeen || null, lastSeen: network.lastSeen || null,
-      pageUrl: normalizeHttpUrl(tabInfo.url) || state.pageUrl || '', inspect: state.inspect[network.url] || null,
+      pageUrl: context?.pageUrl || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '', inspect: state.inspect[network.url] || null,
     });
-  }
-  // A loaded master playlist makes its child media/audio playlists redundant.
-  const childUrls = new Set();
-  for (const info of Object.values(state.hlsInfo)) {
-    if (info?.master && Array.isArray(info.refs)) for (const ref of info.refs) childUrls.add(ref);
   }
   const candidates = [...map.values()].filter((candidate) => !(candidate.kind === MEDIA_KIND.HLS && childUrls.has(candidate.url)));
   const rank = (candidate) => candidate.isCurrent ? 0

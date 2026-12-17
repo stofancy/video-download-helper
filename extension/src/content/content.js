@@ -259,7 +259,7 @@
     for (const script of [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0, 8)) {
       try { jsonLd = findVideoJsonLd(JSON.parse(script.textContent || '')); if (jsonLd) break; } catch { /* malformed JSON-LD is common */ }
     }
-    const absolute = (value) => { try { const url = new URL(String(value || ''), location.href); return /^https?:$/.test(url.protocol) ? url.href : ''; } catch { return ''; } };
+    const absolute = (value) => { if (!value) return ''; try { const url = new URL(String(value), location.href); return /^https?:$/.test(url.protocol) ? url.href : ''; } catch { return ''; } };
     let thumb = jsonLd?.thumbnailUrl;
     if (Array.isArray(thumb)) thumb = thumb[0]; if (thumb && typeof thumb === 'object') thumb = thumb.url || thumb.contentUrl;
     const durationFromLd = parseIsoDuration(jsonLd?.duration);
@@ -280,7 +280,17 @@
     if (/(^|\.)(x|twitter)\.com$/.test(host)) {
       const article = video.closest('article') || video.closest('[data-testid="tweet"]');
       const text = article?.querySelector('[data-testid="tweetText"]')?.textContent;
-      if (clean(text)) return clean(text).slice(0, 200);
+      // A timeline can contain many video tweets. The page title is the same
+      // for all of them; author + tweet copy is the only useful local identity.
+      const handle = [...(article?.querySelectorAll('[data-testid="User-Name"] a[href^="/"]') || [])]
+        .map((link) => String(link.getAttribute('href') || '').split('/')[1] || '')
+        .find((value) => value && !['home', 'explore', 'search', 'i', 'notifications', 'messages'].includes(value));
+      if (clean(text)) {
+        const compact = clean(text);
+        const summary = [...compact].length > 110 ? `${[...compact].slice(0, 108).join('').trimEnd()}…` : compact;
+        return `${handle ? `@${handle}：` : ''}${summary}`.slice(0, 200);
+      }
+      if (handle) return `@${handle} 的视频`;
     }
     if (/(^|\.)youtube\.com$/.test(host)) {
       const title = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title yt-formatted-string, h1 yt-formatted-string')?.textContent;
@@ -298,25 +308,37 @@
   function buildSnapshot() {
     const pageMeta = metadata();
     const media = [];
+    const opaqueVideos = [];
     let opaqueCount = 0;
     for (const [video, record] of records) {
       if (!video.isConnected) continue;
       const sources = collectVideoSources(video);
       const isBlob = /^blob:/i.test(String(video.currentSrc || video.src || ''));
       if (isBlob || (video.currentSrc && sources.length === 0)) opaqueCount += 1;
-      if (!sources.length) continue;
       const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : pageMeta.duration;
       const width = video.videoWidth > 0 ? video.videoWidth : pageMeta.width;
       const height = video.videoHeight > 0 ? video.videoHeight : pageMeta.height;
       const poster = /^https?:/i.test(String(video.poster || '')) ? video.poster : pageMeta.poster;
       const title = getVideoTitle(video, pageMeta);
+      if (!sources.length) {
+        // MSE/blob players hide the real HLS/DASH URL behind a blob. Keep only
+        // local metadata, in visual order, so the background can pair these
+        // contexts with network-only stream candidates without guessing titles.
+        if (opaqueCount > 0 && (isBlob || video.currentSrc)) {
+          opaqueVideos.push({
+            title, poster, duration, width, height,
+            playing: !video.paused && !video.ended,
+          });
+        }
+        continue;
+      }
       sources.forEach((source, index) => media.push({
         url: source.url, mimeType: source.mimeType, title, poster, duration, width, height, isCurrent: index === 0,
       }));
     }
     return {
       type: 'content.mediaSnapshot', pageUrl: location.href, pageTitle: pageMeta.title || document.title,
-      pageMeta, media: media.slice(0, 24), opaqueCount,
+      pageMeta, media: media.slice(0, 24), opaqueVideos: opaqueVideos.slice(0, 24), opaqueCount,
     };
   }
 
