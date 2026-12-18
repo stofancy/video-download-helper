@@ -2,7 +2,7 @@
 
 > 把网页里已经能播放的视频，变成真正属于你的本地文件。**纯本机、无服务器；站点适配只负责把公开播放信息翻译成标准媒体计划。**
 
-这是一个独立的、本地优先的 Chrome Manifest V3 扩展实现：把发现问题、下载分片、解密、合并音视频和保存全部放在浏览器本机完成。**当前是早期 `1.0` 预览，不是生产级下载器**；已知限制、验证证据与后续计划分别见 [TEST_REPORT.md](TEST_REPORT.md)、[ROADMAP.md](ROADMAP.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+这是一个独立的、本地优先的 Chrome Manifest V3 扩展实现：把发现问题、下载分片、解密、合并音视频和保存全部放在浏览器本机完成。**个人自用项目，不打算上架 Chrome Web Store，也不对商店审核作合规承诺**；**当前是早期 `1.0` 预览，不是生产级下载器**；已知限制、验证证据与后续计划分别见 [TEST_REPORT.md](TEST_REPORT.md)、[ROADMAP.md](ROADMAP.md) 与 [CHANGELOG.md](CHANGELOG.md)。
 
 > **名称说明：** “Video Download Helper” 是本仓库当前工作名，与任何既有同名软件/商标持有人无关联，也不代表其认可。公开推广前计划选择独立品牌名称；请不要把本项目误认为其他产品的官方版本。
 
@@ -21,7 +21,7 @@
 1. **画面可见 ≠ 文件可下载。** 播放器背后可能是完整 MP4，也可能是 HLS/DASH 清单、几百个分片、独立音轨甚至加密内容。要交付的是一个能播放的文件，而不只是一个 URL。
 2. **Chrome 是执行环境，也是边界。** DRM（Widevine、FairPlay 等）、付费墙、登录限制和专有签名不属于可越过的技术障碍；工具的价值在于把可保存的内容做到可靠，并对不可保存的内容说清楚。
 3. **浏览器会在任务完成前休眠后台。** 长任务不能挂在弹窗或一个易失的页面事件上；需要持久的任务记录、一个独立的本机执行环境，以及进度、取消、重试。
-4. **通用优先，站点细节只做翻译。** 依赖远程服务器或为每个站点重写下载器，会把隐私和可用性交给一个持续漂移的外部系统。观察浏览器真实加载的媒体请求、在本地按标准解析和合并仍是第一性方案；当站点根本不暴露标准清单请求时（Bilibili 的 playurl DASH JSON），只增加薄适配层把公开播放信息翻译成现有 HLS/DASH 计划，不复制合并引擎，也不破解签名或绕过访问控制。
+4. **通用优先，站点细节只做翻译。** 依赖远程服务器或为每个站点重写下载器，会把隐私和可用性交给一个持续漂移的外部系统。观察浏览器真实加载的媒体请求、在本地按标准解析和合并仍是第一性方案；当站点根本不暴露标准清单请求时（Bilibili 的 playurl DASH JSON、YouTube 页面自带的 playerResponse），只增加薄适配层把当前会话公开的播放信息翻译成现有 HLS/DASH 计划，不复制合并引擎，也不破解签名或绕过访问控制。
 
 完整的问题定义、范围与非目标见 [PRODUCT.md](PRODUCT.md)。
 
@@ -35,8 +35,8 @@
 - **长流媒体先估算再动手**：HLS/DASH 默认 1 GB 内存保护上限，可在设置调整或不限制；预计超限时在下载分片前明确拒绝并建议更低画质。
 - **工具栏图标即状态，不用打开弹窗**：任务进行时蓝色百分比角标 + 阶段/进度/标题 tooltip，多个任务平均进度；完成后短暂显示绿色 ✓，失败显示红色 ! 直至用户打开扩展查看；空闲时才显示当前页可保存数量，不打断原有浏览。
 - **X 时间线逐条归属 + 悬浮直达**：blob/MSE 播放器本身不暴露流地址，扩展把 DOM 中每条视频的作者与推文摘要按顺序对应到网络侧 HLS 候选；同页多个视频不再全部叫页面标题或共用 X logo 占位图：标题用作者+正文摘要、缩略图用所属推文自己的 poster；悬停某条视频出现专属保存按钮，点击只下载该视频对应的流。聚焦单帖即使播放器被 portal 到 article 外，也能回退到该会话唯一的正文/作者。
-- **Bilibili 公开投稿**：在普通 `/video/BV…` / `/video/av…` 页面读取公开播放信息中当前会话获准的 DASH 画质，列出并精确保存所选分辨率；本机会话级 Referer 规则只作用于扩展自己发往 B 站 CDN 的请求，主镜像失败会尝试备用地址，输出标准 MP4。番剧、付费、登录/地区限制不绕过。
-- **YouTube 边界说明（不提供下载）**：识别到 YouTube 页面时只在弹窗说明“不提供下载”或登录、机器人、内容验证等具体边界原因；即使页面给出标准 HLS、无签名直连或渐进式地址，也不会生成候选或任务。这是为了不把站点条件能力包装成可上架承诺，同时不绕过任何访问控制。
+- **Bilibili 公开投稿**：在普通 `/video/BV…` / `/video/av…` 页面读取公开播放信息中当前会话获准的 DASH 画质，列出并精确保存所选分辨率；本机会话级 Referer 规则只作用于扩展自己发往 B 站 CDN 的请求，主镜像失败会尝试备用地址，输出标准 MP4。仅当 playurl 实际只返回试看片段或 DRM 标记时拒绝，不因付费/充电标记一刀切拦截当前会话已获准的完整正片；番剧/登录/地区限制不绕过。
+- **YouTube 条件流（自用）**：读取页面自带的 `playerResponse`；当前会话公开 `hlsManifestUrl` 或无签名直连地址（HLS / 自适应 / 渐进式 MP4）时，复用现有 HLS / DASH 引擎保存。SABR-only、仅 `signatureCipher`、机器人/登录/内容验证时展示具体原因，0 候选、0 任务；不破解签名、不伪造 PO Token、不绕过访问控制。本扩展不打算上架商店，不按商店审核结论自我限制。
 - **视频上直接保存**：足够大的可见 `<video>` 在悬停/聚焦时出现轻量「保存视频」按钮；直链按钮直接保存，blob/MSE 视频的按钮只在该条视频已映射到可保存的 HLS/DASH 流时出现，点击后精确下载这一条。不改播放器、不注入广告、不发送遥测。
 - **重新设计的完整界面**：可访问的 420×600 弹窗、长页设置中心、浅色/深色主题、键盘操作、空状态与错误状态。
 - **文件名安全与可控**：可配置下载子目录和文件名模板 `{title}` `{quality}` `{domain}` `{date}`；清除路径穿越、非法字符、Windows 设备名、双向控制字符；`{quality}` 会写回实际选中的画质。
@@ -110,8 +110,8 @@
 | 多 Period DASH（广告/拼接） | ❌ 暂不支持 | 明确提示；单 Period 才可保证完整成片 |
 | DRM（Widevine、FairPlay、PlayReady 等） | ❌ 不绕过 | 没有可用密钥时无法、也不应保存 |
 | 只有 `blob:` 且无公开清单/密钥的视频 | ❌ 不猜测 | 不虚构下载链接；弹窗说明检测到 blob 视频但读不到可保存的流 |
-| Bilibili 公开普通投稿（`/video/BV…`、`/video/av…`） | ✅ 公开流已实测 | 读取当前会话公开 playurl DASH，列出实际可用画质并本机合并；真实公网 360p 完整下载已验证。番剧/付费/登录绕过不支持；未登录通常最高只有 480p |
-| YouTube | ❌ 不提供下载（仅边界说明） | 即使页面给出标准 HLS 或无签名直连 URL，也不创建候选或任务；仅对登录、机器人/内容验证或一般不支持展示明确原因 |
+| Bilibili 公开普通投稿（`/video/BV…`、`/video/av…`） | ✅ 公开流已实测 | 读取当前会话公开 playurl DASH，列出实际可用画质并本机合并；真实公网 360p 完整下载已验证。付费/充电标记不拦截当前会话返回的完整正片；仅试看片段/DRM 拒绝；未登录通常最高只有 480p |
+| YouTube 使用标准 HLS 或无签名直连 URL 的公开视频 | ☑ 条件支持（自用，合成 E2E 验证；真实公网仅验证拒绝） | 从页面自带 `playerResponse` 解析 HLS / 自适应 / 渐进式并本机保存；SABR-only、仅签名、机器人/登录/内容验证明确拒绝且候选/任务为 0；不保证任意 YouTube 视频可保存 |
 | 要求页面上下文、Referer、登录态、短期签名的站点 | ⚠️ 视情况 | 有些公开链接可直接工作；站点绑定引用/会话时可能读取失败，会提示重试或链接过期 |
 | 超长 HLS/DASH | ⚠️ 受内存限制 | 当前在内存中组装并生成 Blob 后交给 Chrome；建议先用小片段验证，超长内容暂不保证 |
 | 位于 closed shadow root 或仅 blob MSE 的播放器 | ⚠️ 依赖网络嗅探 | 有公开清单即可在弹窗出现；否则按 blob 边界说明处理 |
@@ -142,11 +142,11 @@
 - **X 多视频归属与悬浮按钮（隔离合成页面）**：在本地 x.com 源下模拟三条带 blob video 的推文与三条 HLS 请求，扩展三张卡片分别显示各自的 @handle、正文与独立缩略图；每个 video 上还覆盖透明点击层，断言真实指针命中覆盖层而非 video 时，第二条视频的悬浮按钮仍出现，点击只创建指向第二条推文流的任务。
 - **打开已保存文件的手势回归**：真实点击 popup 的「打开文件」，在 popup 自身 JS realm 断言 `chrome.downloads.open(downloadId)` 在用户激活仍为 active 时被调用；防止再次退化到要求手势的 service worker 调用。
 - **真实 Chrome 保存位置检查**：绕过测试框架的下载拦截，确认文件实际写入 `Downloads/Video Download Helper/山野与落日 · 第一集.mp4`。
-- **Bilibili 适配与 YouTube 拒绝边界（真实 Chrome E2E 4/4）**：Bilibili 公开 playurl DASH 解析、两档画质、H.264/AAC 选择、模拟 CDN 强制 Referer 的会话 DNR 规则（仅扩展自身请求 `tabIds:[-1]`，任务结束清理，页面请求不被改写）、主镜像 503 后备用镜像回退、360p 精确下载，产物经 ffprobe 验证；接口交换 360p/480p 顺序后重试仍按稳定轨道键保存原 360p（`dash:bili:16:640x360:avc`）；付费/充电/试看内容 0 候选、0 任务。YouTube 的 HLS/自适应/渐进式/SABR/仅签名/机器人验证页面均 0 候选、0 任务、无媒体请求并展示政策或边界说明；仅在打开弹窗等明确动作后才请求站点接口。真实公网完成一次 Bilibili 公开视频 360p 全量下载（14.7 MB，H.264 640×360 + AAC，212.3 s）；真实 YouTube 在本环境返回机器人验证，扩展拒绝且不创建任务。
+- **Bilibili 适配与 YouTube 条件流（真实 Chrome E2E 9/9）**：Bilibili 公开 playurl DASH 解析、两档画质、H.264/AAC 选择、模拟 CDN 强制 Referer 的会话 DNR 规则（仅扩展自身请求 `tabIds:[-1]`，任务结束清理，页面请求不被改写）、主镜像 503 后备用镜像回退、360p 精确下载，产物经 ffprobe 验证；接口交换 360p/480p 顺序后重试仍按稳定轨道键保存原 360p（`dash:bili:16:640x360:avc`）；试看片段拒绝；付费/充电标记但当前会话返回完整正片时可正常保存。YouTube 的 HLS、无签名自适应、渐进式 MP4 三条成功路径，以及 SABR-only、仅签名、机器人验证三条诚实拒绝路径（0 候选、0 任务、具体原因）；任务只落盘规范页面 URL，合成清单令牌过期后重试会重新解析到新地址且不持久化令牌；仅在打开弹窗等明确动作后才请求站点接口。真实公网完成一次 Bilibili 公开视频 360p 全量下载（14.7 MB，H.264 640×360 + AAC，212.3 s）；真实 YouTube 在本环境返回机器人验证，扩展拒绝且不创建任务（不代表真实 YouTube 成功下载）。
 - **Windows 真实安装后冒烟（额外、不计入 13 条）**：在独立 Windows Chrome for Testing 159 配置中加载扩展，`chrome://extensions` 状态为 ENABLED / UNPACKED，0 个 manifest/runtime 错误；通过真实 popup 页面与悬浮按钮完成直链、HLS 180p、DASH 分离轨保存，三个落盘文件均由 ffprobe 验证为 H.264 + AAC。`npm run test:installed` 可对已启动、已装扩展的 Chrome 复跑（环境变量见脚本头注释）。
 - **真实网络探测（非确定性、不计入 13 条）**：Mux 5 档 HLS 主清单（最高 1080p，634.6 s）与 Akamai 10 档 DASH（最高 2160p，634.6 s）均正确读取；从 Mux `test_001` 公开测试流下载最低档 416×234、510 s，得到 9,184,931 字节的 H.264 + AAC MP4。
 
-**当前边界：** Bilibili 支持公开普通投稿（番剧、付费/充电、试看、登录限制、私有协议不绕过）；YouTube 不提供下载成功路径，只展示不支持或访问限制的明确原因。没有可验证的标准流时不会伪造候选或显示无法交付的悬浮按钮。设计取舍与消融实验见 [docs/SITE-SUPPORT.md](docs/SITE-SUPPORT.md)。
+**当前边界：** 个人自用、不上架商店。Bilibili 支持公开普通投稿，付费/充电标记不拦截当前会话已获准的完整流，仅试看片段/DRM/番剧/登录限制不绕过；YouTube 只在页面已公开标准 HLS 或无签名直连 URL 时条件支持，SABR-only、仅签名、机器人/登录/内容验证明确拒绝。没有可验证的标准流时不会伪造候选或显示无法交付的悬浮按钮。设计取舍与消融实验见 [docs/SITE-SUPPORT.md](docs/SITE-SUPPORT.md)。
 
 详细命令、逐条证据与限制见 [TEST_REPORT.md](TEST_REPORT.md)。
 
@@ -155,7 +155,7 @@
 ```bash
 npm install                 # devDependencies: playwright-core, mediabunny
 npm test                    # 仅真实 Chrome E2E（= npm run test:e2e）
-npm run test:e2e            # 13 条核心路径 + 文件名/保存位置 + SW 恢复 + X 归属 + 4 条 Bilibili 适配与 YouTube 边界 + 打开文件手势 + 超大流预算保护
+npm run test:e2e            # 13 条核心路径 + 文件名/保存位置 + SW 恢复 + X 归属 + 9 条 Bilibili 适配与 YouTube 条件流/拒绝 + 打开文件手势 + 超大流预算保护
 npm run build               # 校验并生成 dist/ 的 Chrome 扩展包与源码包
 ```
 
@@ -192,7 +192,7 @@ extension/                    可直接加载的 Chrome 扩展
     background/
       service-worker.js       消息路由、下载生命周期、取消/重试、角标
       tab-registry.js         webRequest 嗅探、候选合并、HLS 主清单探测
-      providers.js            Bilibili 公开 playurl DASH → 标准计划 + 会话 Referer 规则；YouTube 只返回拒绝说明
+      providers.js            Bilibili 公开 playurl DASH / YouTube playerResponse → 标准计划 + 仅扩展请求的会话 Referer 规则
       engine-bridge.js        创建/复用 offscreen 并通信
       job-store.js            持久化任务存储与公开视图
     content/content.js        页面视频扫描、JSON-LD/OG 元数据、悬浮保存按钮
@@ -202,10 +202,10 @@ extension/                    可直接加载的 Chrome 扩展
     shared/                   媒体分类、命名、设置、MPD、格式化纯函数
 tests/
   e2e/                        唯一自动化套件：真实 Chrome 端到端、CDP 文件名检查、服务器、夹具
-    site-adapters.mjs         Bilibili 合成适配、受限内容与 YouTube 拒绝边界 E2E
+    site-adapters.mjs         Bilibili 合成适配/试看与付费边界、YouTube 成功与拒绝 E2E
   fixtures/                   本地测试页面与 ffmpeg 生成的公开测试媒体
 docs/                         产品/架构/测试/截图
-  SITE-SUPPORT.md             Bilibili 适配设计与 YouTube 边界/消融证据
+  SITE-SUPPORT.md             Bilibili 与 YouTube 条件适配、隐私边界、消融与真实探测证据
 scripts/                      图标生成、构建与打包
 PRODUCT.md ARCHITECTURE.md TEST_REPORT.md PRIVACY.md
 ```
@@ -225,7 +225,7 @@ PRODUCT.md ARCHITECTURE.md TEST_REPORT.md PRIVACY.md
 - **超长视频与异常恢复**：自测视频仅数秒到 510 秒；尚未证明几分钟的 4K 视频、低内存机器、浏览器进程崩溃后的恢复。当前是“本机、对标准点播有效”的 1.0，不是生产级下载器。
 - **真实站点泛化**：没有真实登录站点/反盗链/复杂播放器的回归样本；不同 CDN 的 Referer、短期签名、非 H.264/AAC 编码、多语言音轨都可能失败或选错音轨。
 - **检测开销**：内容脚本每 2 秒与 DOM 变更后扫描整页 `<video>`。对 X 等高频变动页面尚未做真实性能剖析，可能带来可感知开销。
-- **受保护站点与 YouTube**：不绕过 DRM/登录墙/机器人验证/专有签名；YouTube 不提供下载（仅展示边界说明），Bilibili 只支持公开普通投稿，付费/充电/试看会明确拒绝；真实站点接口变化可能影响适配层。
+- **受保护站点与 YouTube**：不绕过 DRM/登录墙/机器人验证/专有签名；YouTube 只在页面已公开标准 HLS 或无签名直连地址时条件支持，SABR-only/仅签名会明确拒绝；Bilibili 只支持公开普通投稿，试看片段/DRM 会明确拒绝，但付费/充电标记不拦截当前会话返回的完整正片；真实站点接口变化可能影响适配层。
 - **HLS/DASH 边角**：直播、多 Period、SAMPLE-AES 等未开放密钥的 DRM 场景不支持；HLS fMP4 与更多音轨/语言选择有库支持但测试夹具覆盖仍可继续扩展。
 - **Chrome 平台**：依赖 `offscreen`、`chrome.downloads` 与 MV3；未为 Firefox/Safari 构建。
 
