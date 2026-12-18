@@ -6,6 +6,7 @@
 
 ### Added
 
+- **视频浮窗清晰度选择（显式交互才探测）**：映射到可保存流的 `<video>` 在保存按钮旁先显示“最高/最小”占位文本（跟随设置偏好）；仅悬停不请求清单，只有指针移入、聚焦或按下清晰度控件才异步加载选项并默认选中与偏好一致的档位。未显式选档直接保存时尊重设置 `preferredQuality`；显式切换后只保存所选变体。点击保存携带加载选项时的 `mediaKey`，后台校验与当前候选一致，映射变化返回 `VARIANT_GONE` 而不下载另一条流。探测失败不写长期缓存并保留占位与默认保存入口，只在用户仍关注时 1.5s 限频重试；重名选项附编码与 kbps。
 - **Bilibili 公开普通投稿支持**：在 `/video/BV…` / `/video/av…` 页面通过当前会话读取公开 `view` / `playurl` 信息，把实际获准的 DASH 视频/音频翻译为现有单文件计划；列出真实画质、精确下载所选档位并在本机合并为 MP4。同分辨率优先 H.264、音频优先 AAC；主 CDN 镜像失败时按 URL 列表轮换到备用镜像。
 - **会话级 Bilibili CDN Referer 规则**：新增 `declarativeNetRequestWithHostAccess` 权限；Bilibili 任务真正开始时才对公开 playurl 返回的计划内 CDN 主机安装会话规则，条件限定 `tabIds:[TAB_ID_NONE]` 与 `resourceTypes:['xmlhttprequest']`，只匹配扩展自身 fetch，添加 `Referer: https://www.bilibili.com/`；任务结束/取消/失败且无活跃 Bilibili 任务后移除，不修改页面流量且浏览器重启清除。
 - **YouTube 条件流（个人自用）**：页面 `playerResponse` 公开标准 `hlsManifestUrl` 或无签名直连 URL（自适应 / 渐进式 MP4）时复用现有 HLS/DASH 引擎保存；SABR-only、仅签名 `signatureCipher`、机器人/登录/内容验证展示具体原因，0 候选、0 任务。项目定位个人自用、不打算上架 Chrome Web Store，不按商店审核结论移除该能力；不破解签名、不实现私有 SABR/PO Token。
@@ -19,6 +20,7 @@
 
 ### Tests
 
+- 新增 `tests/e2e/overlay-quality.mjs`（真实 Chrome）：悬停仅显示“最高”占位且无新增探测请求；聚焦后加载 `360p/180p` 并默认最高，保存最高/显式 180p 均 ffprobe 校验；设置 smallest 后占位为“最小”，不打开控件直接保存产出 180p（`preference=smallest`）；HTTP HLS 清单源按需加载并保存 180p；首次探测 503 后占位/按钮保留，服务恢复重新进入聚焦可重试并保存成功。
 - 新增 `tests/e2e/site-adapters.mjs`（真实 Chrome 9/9）：Bilibili 公开 DASH 解析、两档画质、仅扩展请求且任务结束清理的 DNR Referer 规则（页面探针请求不被改写）、Range 206 分块/单轨下载、主镜像 503 回退、360p 精确下载，产物经 ffprobe 验证；接口重排后重试仍按稳定轨道键保存原 360p；试看片段拒绝；付费/充电标记但当前会话返回完整正片可正常保存；YouTube HLS/自适应/渐进式成功路径与清单令牌过期重试（任务只落盘规范页面 URL）、SABR-only/仅签名/机器人拒绝边界；仅打开页面不请求站点接口。
 - 实际消融（临时扩展副本）：去掉站点解析层 → Bilibili 目标用例因无候选失败；去掉 Referer 规则 → Bilibili 因 CDN 403 失败；去掉备用 URL 轮换 → Bilibili 因主镜像 503 失败；完整实现 9/9。
 - 真实公网探测：Bilibili 公开投稿 360p 完整下载成功（14,715,748 字节，ffprobe H.264 640×360 + AAC，212.31 s）；真实 YouTube 本环境返回机器人验证，确认 0 候选 / 0 任务 + 明确提示。

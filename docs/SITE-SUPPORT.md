@@ -32,6 +32,8 @@
 8. **YouTube 渐进式**：无签名内嵌音轨完整 MP4 走同一计划。
 9. **YouTube 拒绝边界**：SABR-only、仅 `signatureCipher`、`LOGIN_REQUIRED` 机器人验证均 0 候选、0 任务、0 媒体请求并展示原因。
 
+另有 `tests/e2e/overlay-quality.mjs` 验收浮窗清晰度：仅悬停只显示“最高/最小”占位且无新增清单请求；显式移入/聚焦/按下控件才加载并默认选中与设置偏好一致的档位；未显式选档直接保存尊重 `preferredQuality`；保存携带加载选项时的 `mediaKey`；HTTP 清单源与首次探测 503 后的重新聚焦重试均有独立夹具。Bilibili 浮窗用例同样从悬停占位进入聚焦加载 `480p/360p` 后保存 `480p`。
+
 历史消融（临时副本）：移除站点解析层后 Bilibili/YouTube HLS 因无候选失败（0/2）；移除 `installBilibiliRefererRules` 后因 CDN 403 失败为 `PART_HTTP`；只使用首个 URL 后因主镜像 503 失败。结论：薄解析层、仅扩展请求的 DNR 规则、主备 URL 轮换均为必要组成。
 
 ## 4. 真实公网证据与限制
