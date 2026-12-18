@@ -36,6 +36,13 @@ export function isFilteredMediaHost(value) {
   try { return /(^|\.)googlevideo\.com$/i.test(new URL(value).hostname); } catch { return false; }
 }
 
+// Legacy generic manifests use numeric ids (hls:1, dash:0). Site plans add
+// stable provider keys after the same prefix (dash:bili:16:640x360:avc).
+export function isValidVariantId(kind, value) {
+  if (kind !== MEDIA_KIND.HLS && kind !== MEDIA_KIND.DASH) return false;
+  return new RegExp(`^${kind}:[A-Za-z0-9._:-]{1,180}$`).test(String(value || ''));
+}
+
 /**
  * Classify a media URL as direct / HLS / DASH. Segments and DRM license
  * endpoints deliberately return null. `resourceType` uses webRequest names

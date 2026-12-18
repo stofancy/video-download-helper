@@ -12,6 +12,11 @@ const VALID_STATUSES = new Set(['queued', 'preparing', 'downloading', 'processin
 function sanitizeStoredJob(raw) {
   if (!raw || typeof raw !== 'object' || !raw.id || !raw.source?.url) return null;
   const status = VALID_STATUSES.has(raw.status) ? raw.status : 'failed';
+  const provider = raw.source.provider ? String(raw.source.provider).slice(0, 24) : null;
+  const pageUrl = raw.source.pageUrl ? String(raw.source.pageUrl) : null;
+  // Old YouTube HLS jobs persisted the signed hlsManifestUrl as source.url.
+  // Provider jobs are durable only through their canonical page identity.
+  const sourceUrl = provider && pageUrl ? pageUrl : String(raw.source.url);
   return {
     id: String(raw.id), createdAt: Number(raw.createdAt) || now(), updatedAt: Number(raw.updatedAt) || now(),
     title: String(raw.title || '视频').slice(0, 240), kind: VALID_KINDS.has(raw.kind) ? raw.kind : 'direct',
@@ -20,10 +25,9 @@ function sanitizeStoredJob(raw) {
     filename: String(raw.filename || 'video.mp4'), savedPath: raw.savedPath ? String(raw.savedPath) : null,
     ext: String(raw.ext || 'mp4'), mimeType: raw.mimeType ? String(raw.mimeType) : null,
     source: {
-      url: String(raw.source.url), variantId: raw.source.variantId ? String(raw.source.variantId) : null,
+      url: sourceUrl, variantId: raw.source.variantId ? String(raw.source.variantId) : null,
       variantLabel: raw.source.variantLabel ? String(raw.source.variantLabel) : null,
-      pageUrl: raw.source.pageUrl ? String(raw.source.pageUrl) : null,
-      provider: raw.source.provider ? String(raw.source.provider).slice(0, 24) : null,
+      pageUrl, provider,
     },
     siteHost: String(raw.siteHost || ''), tabId: Number.isInteger(raw.tabId) ? raw.tabId : null,
     downloadId: Number.isInteger(raw.downloadId) ? raw.downloadId : null,

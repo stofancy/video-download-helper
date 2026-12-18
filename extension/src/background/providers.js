@@ -123,6 +123,32 @@ function collectBilibiliUrls(raw) {
 
 function isH264(codecs, codecid) { return /^avc1/i.test(String(codecs || '')) || Number(codecid) === 7; }
 
+// A plan's array order follows whatever order the upstream API happened to use.
+// Persisted selections therefore use this stable, human-readable identity instead
+// of an array index: re-resolving after a retry/refresh must find the same track
+// or refuse the selections, never silently bind the old label to another quality.
+function codecFamily(codecs, codecid) {
+  const text = String(codecs || '').toLowerCase();
+  if (isH264(codecs, codecid)) return 'avc';
+  if (/^hev|^hvc/.test(text)) return 'hevc';
+  if (/^av01/.test(text)) return 'av1';
+  if (/^vp0?9/.test(text)) return 'vp9';
+  if (text) return text.split('.')[0].replace(/[^a-z0-9_-]/g, '').slice(0, 16) || 'other';
+  return `codecid${Number(codecid) || 0}`;
+}
+
+export function bilibiliTrackKey(raw, width, height) {
+  const qualityId = String(raw?.id ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'q';
+  return `bili:${qualityId}:${width}x${height}:${codecFamily(raw?.codecs, raw?.codecid)}`;
+}
+
+export function youtubeTrackKey(field, height, parsed) {
+  const itag = String(field?.itag ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24);
+  if (itag) return `yt:${itag}`;
+  const label = String(field?.qualityLabel || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16);
+  return `yt:${height}:${codecFamily(parsed?.codecs, null)}${label ? `:${label}` : ''}`;
+}
+
 export function buildBilibiliPlan(play, fallbackDuration = null) {
   const dash = play?.dash;
   if (!dash || !Array.isArray(dash.video) || !dash.video.length) {
@@ -137,6 +163,7 @@ export function buildBilibiliPlan(play, fallbackDuration = null) {
       raw, urls, width, height,
       codecs: String(raw.codecs || ''),
       rank: isH264(raw.codecs, raw.codecid) ? 0 : 1,
+      trackKey: bilibiliTrackKey(raw, width, height),
     };
     const key = `${raw.id ?? ''}:${width}x${height}`;
     const previous = groups.get(key);
@@ -146,6 +173,7 @@ export function buildBilibiliPlan(play, fallbackDuration = null) {
   }
   const video = [...groups.values()].map((item) => ({
     single: true, singleUrl: item.urls[0], urls: item.urls,
+    trackKey: item.trackKey,
     width: item.width, height: item.height,
     bandwidth: Number(item.raw.bandwidth) || 0,
     codecs: item.codecs, mimeType: 'video/mp4',
@@ -204,7 +232,7 @@ export async function resolveBilibili(pageUrl, { signal } = {}) {
     height: topVideo?.height || Number(view?.dimension?.height) || null,
     mimeType: '', size: null, fileName: '', isCurrent: false, pageUrl: canonical,
   };
-  return { ok: true, provider: 'bilibili', candidate, plan };
+  return { ok: true, provider: 'bilibili', candidate, plan, mediaUrl: canonical };
 }
 
 async function ensureRefererRulesReady() {
@@ -363,6 +391,7 @@ export function buildYoutubePlan(playerResponse) {
         bandwidth: Number(field.bitrate || field.averageBitrate) || 0,
         rank: youtubeCodecRank(field),
         durationSeconds: Number(field.approxDurationMs) > 0 ? Number(field.approxDurationMs) / 1000 : null,
+        trackKey: youtubeTrackKey(field, height, parsed),
       };
       const key = `${height}:${field.qualityLabel || ''}`;
       const previous = groups.get(key);
@@ -370,6 +399,7 @@ export function buildYoutubePlan(playerResponse) {
     }
     return [...groups.values()].map((item) => ({
       single: true, singleUrl: item.url, urls: [item.url],
+      trackKey: item.trackKey,
       width: item.width, height: item.height, bandwidth: item.bandwidth,
       codecs: item.codecs, audioCodec: item.audioCodec, mimeType: parseMimeType(item.field.mimeType).base || 'video/mp4',
       frameRate: Number(item.field.fps) || null, durationSeconds: item.durationSeconds,
@@ -449,11 +479,14 @@ async function resolveYouTube(pageUrl, { signal } = {}) {
   const hlsUrl = normalizeHttpUrl(streaming.hlsManifestUrl);
   if (hlsUrl) {
     const candidate = {
-      url: hlsUrl, kind: MEDIA_KIND.HLS, source: 'site', provider: 'youtube',
+      // The canonical page is the durable identity. hlsManifestUrl is a
+      // short-lived locator returned by the page; it is handed to the engine
+      // only for the current inspection/execution and never persisted.
+      url: parsed.canonical, kind: MEDIA_KIND.HLS, source: 'site', provider: 'youtube',
       title, poster, duration, width: null, height: null, mimeType: 'application/vnd.apple.mpegurl',
       size: null, fileName: '', isCurrent: false, pageUrl: parsed.canonical,
     };
-    return { ok: true, provider: 'youtube', candidate, plan: null };
+    return { ok: true, provider: 'youtube', candidate, plan: null, mediaUrl: hlsUrl };
   }
   const plan = buildYoutubePlan(player);
   const topVideo = [...plan.video].sort((a, b) => b.height - a.height)[0];
@@ -463,7 +496,7 @@ async function resolveYouTube(pageUrl, { signal } = {}) {
     width: topVideo?.width || null, height: topVideo?.height || null,
     mimeType: '', size: null, fileName: '', isCurrent: false, pageUrl: parsed.canonical,
   };
-  return { ok: true, provider: 'youtube', candidate, plan };
+  return { ok: true, provider: 'youtube', candidate, plan, mediaUrl: parsed.canonical };
 }
 
 export async function resolveProviderPage(pageUrl, options = {}) {

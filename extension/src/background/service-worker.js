@@ -3,7 +3,7 @@ import {
 } from '../shared/constants.js';
 import { normalizeSettings } from '../shared/settings.js';
 import {
-  chooseExtension, hostnameOf, normalizeHttpUrl, variantLabel as makeVariantLabel,
+  chooseExtension, hostnameOf, isValidVariantId, normalizeHttpUrl, variantLabel as makeVariantLabel,
 } from '../shared/media.js';
 import { buildDownloadPath, sanitizeFilename } from '../shared/naming.js';
 import {
@@ -14,7 +14,7 @@ import {
 } from './engine-bridge.js';
 import {
   dismissCandidate, getInspectResult, getMergedCandidates, getOpaqueCount, handleTabRemoved,
-  getProviderNotice, getProviderPlan, invalidateProvider, registerWebRequestListeners, setDomSnapshot, setInspectResult, setRegistryChangeHandler,
+  getProviderNotice, getProviderResolution, invalidateProvider, registerWebRequestListeners, setDomSnapshot, setInspectResult, setRegistryChangeHandler,
 } from './tab-registry.js';
 import {
   addJob, clearFinishedJobs, flushJobStore, getJob, getJobsInternal, initJobStore, listPublicJobs, newJobId, publicJob,
@@ -164,7 +164,7 @@ async function rescanTab(tabId) {
   await delay(160);
 }
 
-async function inspectMedia(tabId, url) {
+async function inspectMedia(tabId, url, { retryFailure = false } = {}) {
   const safeUrl = normalizeHttpUrl(url);
   if (!safeUrl) return { ok: false, error: { code: 'INVALID_URL', message: '视频链接无效。' } };
   const tab = await chrome.tabs.get(tabId);
@@ -174,21 +174,28 @@ async function inspectMedia(tabId, url) {
   if (candidate.kind === MEDIA_KIND.DIRECT) return { ok: false, error: { code: 'NOT_STREAM', message: '直链视频无需分析画质。' } };
   const cached = await getInspectResult(tabId, safeUrl);
   if (cached?.ok) return { ok: true, cached: true, variants: cached.variants || [], duration: cached.duration ?? null };
-  if (cached && !cached.ok && Date.now() - (cached.at || 0) < 12_000) return { ok: false, error: cached.error || { code: 'INSPECT_FAILED', message: '无法读取画质。' } };
+  if (cached && !cached.ok && !retryFailure && Date.now() - (cached.at || 0) < 12_000) return { ok: false, error: cached.error || { code: 'INSPECT_FAILED', message: '无法读取画质。' } };
   keepEngineAlive(); inspectingCount += 1;
   let result;
   try {
     let plan = null;
-    if (candidate.kind === MEDIA_KIND.DASH && candidate.provider) {
-      const resolved = await getProviderPlan(tabId, candidate.url, { provider: candidate.provider });
-      if (!resolved?.ok || !resolved.plan) {
+    let mediaUrl = safeUrl;
+    if (candidate.provider) {
+      const resolved = await getProviderResolution(tabId, candidate.url, { provider: candidate.provider });
+      if (!resolved?.ok) {
         result = { ok: false, error: { code: resolved?.code || 'SITE_RESOLVE_FAILED', message: resolved?.message || '无法读取站点播放信息。' } };
+      } else if (candidate.kind === MEDIA_KIND.DASH) {
+        if (!resolved.plan) result = { ok: false, error: { code: 'SITE_RESOLVE_FAILED', message: '无法读取站点播放信息。' } };
+        else plan = resolved.plan;
+      } else if (candidate.kind === MEDIA_KIND.HLS) {
+        if (!resolved.mediaUrl) result = { ok: false, error: { code: 'SITE_RESOLVE_FAILED', message: '无法读取站点播放信息。' } };
+        else mediaUrl = resolved.mediaUrl;
       } else {
-        plan = resolved.plan;
+        result = { ok: false, error: { code: 'SITE_RESOLVE_FAILED', message: '无法识别站点播放信息。' } };
       }
     }
     if (!result) {
-      const response = await engineInspect(safeUrl, candidate.kind, plan);
+      const response = await engineInspect(mediaUrl, candidate.kind, plan);
       result = { ok: true, kind: response.kind || candidate.kind, variants: Array.isArray(response.variants) ? response.variants : [], duration: response.duration ?? null };
     }
   } catch (error) {
@@ -236,14 +243,18 @@ function createJobFromParams(params) {
   const domain = hostnameOf(params.pageUrl || params.url);
   const q = params.qualityShort || (preference === 'smallest' ? 'small' : 'best');
   const filename = buildDownloadPath({ title: safeTitle, ext, template: settings.filenameTemplate, folder: settings.downloadFolder, quality: q, domain });
+  const pageUrl = params.pageUrl || null;
+  // Provider media locators are short-lived and are re-resolved for every
+  // start/retry. Persist only the canonical page identity in the job record.
+  const sourceUrl = params.provider && pageUrl ? pageUrl : params.url;
   const timestamp = Date.now();
   return {
     id: newJobId(), createdAt: timestamp, updatedAt: timestamp, title: safeTitle, kind: params.kind,
     status: 'queued', progress: 0, bytesReceived: 0, totalBytes: Number(params.size) || 0, filename, savedPath: null,
     ext, mimeType: params.kind === MEDIA_KIND.DIRECT ? (params.mimeType || null) : 'video/mp4',
     source: {
-      url: params.url, variantId: params.variantId || null, variantLabel: params.variantLabel || null,
-      pageUrl: params.pageUrl || null, provider: params.provider || null,
+      url: sourceUrl, variantId: params.variantId || null, variantLabel: params.variantLabel || null,
+      pageUrl, provider: params.provider || null,
     },
     siteHost: domain, tabId: Number.isInteger(params.tabId) ? params.tabId : null,
     preference, askWhereToSave: settings.askWhereToSave === true, template: settings.filenameTemplate, folder: settings.downloadFolder, downloadId: null, blobUrl: null,
@@ -279,7 +290,7 @@ async function startDownloadFromCandidate(tabId, url, variantId) {
   let variant = null;
   if (variantId) {
     if (candidate.kind === MEDIA_KIND.DIRECT) return { ok: false, error: { code: 'NOT_STREAM', message: '直链视频没有可选画质。' } };
-    if (!new RegExp(`^${candidate.kind}:\\d+$`).test(String(variantId))) return { ok: false, error: { code: 'INVALID_VARIANT', message: '所选画质无效，请重新分析后再试。' } };
+    if (!isValidVariantId(candidate.kind, variantId)) return { ok: false, error: { code: 'INVALID_VARIANT', message: '所选画质无效，请重新分析后再试。' } };
     if (candidate.inspect?.ok) {
       variant = (candidate.inspect.variants || []).find((item) => item.id === variantId) || null;
       if (!variant) return { ok: false, error: { code: 'VARIANT_GONE', message: '所选画质已失效，请重新打开画质列表。' } };
@@ -358,15 +369,22 @@ async function startStreamJob(job) {
   updateJob(job.id, { status: 'preparing', progress: 0.01, error: null }); emitJobsSoon();
   try {
     let plan = null;
-    if (job.kind === MEDIA_KIND.DASH && job.source.provider) {
-      const resolved = await getProviderPlan(job.tabId, job.source.url, { provider: job.source.provider });
+    let mediaUrl = job.source.url;
+    if (job.source.provider) {
+      const resolved = await getProviderResolution(job.tabId, job.source.url, { provider: job.source.provider });
       const current = getJob(job.id);
       if (!current || TERMINAL_STATUSES.includes(current.status)) return;
-      if (!resolved?.ok || !resolved.plan) {
+      if (!resolved?.ok) {
         await failJob(job.id, { code: resolved?.code || 'SITE_RESOLVE_FAILED', message: resolved?.message || '无法读取站点播放信息，请稍后重试。' });
         return;
       }
-      plan = resolved.plan;
+      if (job.kind === MEDIA_KIND.DASH) {
+        if (!resolved.plan) { await failJob(job.id, { code: 'SITE_RESOLVE_FAILED', message: '无法读取站点播放信息，请稍后重试。' }); return; }
+        plan = resolved.plan;
+      } else if (job.kind === MEDIA_KIND.HLS) {
+        if (!resolved.mediaUrl) { await failJob(job.id, { code: 'SITE_RESOLVE_FAILED', message: '无法读取站点播放信息，请稍后重试。' }); return; }
+        mediaUrl = resolved.mediaUrl;
+      }
     }
     const settings = await getSettings();
     if (Number(settings.maxStreamMegabytes) > 0) {
@@ -375,7 +393,7 @@ async function startStreamJob(job) {
       // the label the user actually selected; auto mode uses the preference.
       const heightMatch = /\b(\d{3,4})p\b/.exec(String(job.source.variantLabel || ''));
       const budgetRequest = {
-        url: job.source.url, kind: job.kind, preference: job.preference || 'best',
+        url: mediaUrl, kind: job.kind, preference: job.preference || 'best',
         targetHeight: job.source.variantId && heightMatch ? Number(heightMatch[1]) : null,
         maxMegabytes: settings.maxStreamMegabytes,
       };
@@ -389,7 +407,7 @@ async function startStreamJob(job) {
       }
     }
     const engineJob = {
-      id: job.id, kind: job.kind, url: job.source.url, variantId: job.source.variantId || null,
+      id: job.id, kind: job.kind, url: mediaUrl, variantId: job.source.variantId || null,
       preference: job.preference || 'best', title: job.title,
     };
     if (plan) engineJob.plan = plan;
@@ -707,7 +725,7 @@ async function handleMessage(message, sender) {
   }
   if (type === 'media.inspect') {
     const tab = await resolveTargetTab(message, sender); if (!tab?.id) return { ok: false, error: { code: 'NO_TAB', message: '找不到当前标签页。' } };
-    return inspectMedia(tab.id, message.url);
+    return inspectMedia(tab.id, message.url, { retryFailure: message.forceInspect === true });
   }
   if (type === 'download.start') {
     const tab = await resolveTargetTab(message, sender); if (!tab?.id) return { ok: false, error: { code: 'NO_TAB', message: '找不到当前标签页。' } };

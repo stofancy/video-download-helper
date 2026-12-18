@@ -55,7 +55,7 @@ async function resolveProviderForTab(tabId, pageUrl, { force = false } = {}) {
     }
     const entry = { key, at: now(), promise: null, result };
     if (providerCache.get(tabId)?.key === key) providerCache.set(tabId, entry);
-    if (result?.ok && result.plan && result.candidate?.url) {
+    if (result?.ok && (result.plan || result.mediaUrl) && result.candidate?.url) {
       providerPlans.set(providerPlanKey(tabId, result.candidate.url), { at: now(), result });
     }
     return result;
@@ -64,23 +64,23 @@ async function resolveProviderForTab(tabId, pageUrl, { force = false } = {}) {
   try { return await promise; } catch { return { ok: false, code: 'SITE_RESOLVE_FAILED', message: '读取站点播放信息失败。' }; }
 }
 
-export async function getProviderPlan(tabId, url, { provider = null } = {}) {
+export async function getProviderResolution(tabId, url, { provider = null } = {}) {
   const safeUrl = normalizeHttpUrl(url);
   if (!safeUrl) return { ok: false, code: 'INVALID_URL', message: '视频链接无效。' };
   const key = providerPlanKey(tabId, safeUrl);
   const cached = providerPlans.get(key);
-  if (cached && now() - cached.at < 60_000 && cached.result?.ok && cached.result.plan) return cached.result;
+  if (cached && now() - cached.at < 60_000 && cached.result?.ok && (cached.result.plan || cached.result.mediaUrl)) return cached.result;
   const detected = provider || detectProvider(safeUrl);
   if (!detected) return { ok: false, code: 'SITE_NOT_SUPPORTED', message: '此视频没有可解析的站点播放计划。' };
   if (Number.isInteger(Number(tabId))) {
     const viaTab = await resolveProviderForTab(Number(tabId), safeUrl, { force: !cached });
-    if (viaTab?.ok && viaTab.plan) return viaTab;
+    if (viaTab?.ok && (viaTab.plan || viaTab.mediaUrl)) return viaTab;
     if (viaTab && !viaTab.ok && !viaTab.notApplicable) return viaTab;
   }
   // Tab may already be closed or its cache may have expired; the canonical
   // page URL is enough to resolve fresh playable URLs for a retry.
   const fresh = await resolveProviderPage(safeUrl);
-  if (fresh?.ok && fresh.plan) {
+  if (fresh?.ok && (fresh.plan || fresh.mediaUrl)) {
     if (fresh.provider === 'bilibili') { try { await installBilibiliRefererRules(fresh.plan); } catch { /* noop */ } }
     providerPlans.set(key, { at: now(), result: fresh });
     return fresh;
@@ -417,7 +417,7 @@ export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider =
       map.set(providerUrl, {
         ...existing, ...site.candidate, url: providerUrl, source: 'site', provider: site.candidate.provider || site.provider || null,
         contextId: primaryOpaque?.id || existing.contextId || null,
-        pageUrl: providerPageUrl || site.candidate.pageUrl || providerUrl,
+        pageUrl: normalizeHttpUrl(site.candidate.pageUrl) || providerPageUrl || providerUrl,
         isCurrent: existing.isCurrent === true || primaryOpaque?.playing === true,
         inspect: state.inspect[providerUrl] || existing.inspect || null,
       });

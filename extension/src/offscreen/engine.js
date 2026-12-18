@@ -372,7 +372,7 @@ function dashVariant(period, videoRep) {
   const audioCodec = audioRep?.codecs || videoRep.audioCodec || '';
   const codecs = [videoRep.codecs, audioCodec].filter(Boolean).join(' + ') || videoRep.codecs || '';
   return {
-    id: `dash:${period.video.indexOf(videoRep)}`,
+    id: videoRep.trackKey ? `dash:${videoRep.trackKey}` : `dash:${period.video.indexOf(videoRep)}`,
     width: videoRep.width, height: videoRep.height, bandwidth: videoBitrate + audioBitrate,
     bitrate: videoBitrate + audioBitrate, codec: videoRep.codecs || '', audioCodec,
     codecs, duration, fps: videoRep.frameRate,
@@ -505,9 +505,10 @@ async function convertDash(spec, context) {
   const { period } = spec.plan ? { period: planPeriod(spec.plan) } : await loadMpd(spec.url, context.signal);
   context.checkAbort();
   let videoRep = null; let audioRep = null;
-  const requested = /^dash:(\d+)$/.exec(String(spec.variantId || ''));
-  if (requested) {
-    videoRep = period.video[Number(requested[1])] || null;
+  if (spec.variantId) {
+    const options = period.video.map((rep) => dashVariant(period, rep));
+    const selected = options.find((item) => item.id === String(spec.variantId)) || null;
+    videoRep = selected ? period.video[options.indexOf(selected)] : null;
     if (!videoRep) throw new EngineError('VARIANT_GONE', '所选画质已不在清单中，请重新扫描后选择');
   } else {
     const options = period.video.map((rep) => dashVariant(period, rep));
@@ -601,7 +602,7 @@ async function convertDash(spec, context) {
     context.reportProgress(0.98, 'processing');
     return {
       bytes: output.target.buffer, mimeType: 'video/mp4', duration: Number.isFinite(videoDuration) ? videoDuration : (Number.isFinite(period.duration) ? period.duration : null),
-      quality: { id: `dash:${period.video.indexOf(videoRep)}`, width: videoRep.width, height: videoRep.height, bandwidth: (Number(videoRep.bandwidth) || 0) + (Number(audioRep?.bandwidth) || 0) },
+      quality: { id: dashVariant(period, videoRep).id, width: videoRep.width, height: videoRep.height, bandwidth: (Number(videoRep.bandwidth) || 0) + (Number(audioRep?.bandwidth) || 0) },
     };
   } finally {
     try { videoInput.dispose(); } catch { /* noop */ }
