@@ -52,7 +52,7 @@
 - 页面真实暴露的 `<video>` 元数据与 JSON-LD/OG；
 - 标准容器/清单（HLS、DASH）。
 
-**结论 C：优先做通用媒体检测与标准处理，而不是绑定站点。** 站点专属代码只用于补齐标题这类元数据（例如 X 的 tweet 文本），不参与「能不能下载」的核心判断。
+**结论 C：优先做通用媒体检测与标准处理，而不是为每个站点复制下载器。** 站点专属代码只做薄翻译：X 补齐作者/正文归属；Bilibili 把当前会话公开的 playurl DASH 信息、YouTube 把页面自带的 playerResponse 翻译成现有 HLS/DASH 计划。解析不了的 SABR-only、签名或受保护内容不放宽核心判断，也不伪造候选。设计与消融证据见 [docs/SITE-SUPPORT.md](docs/SITE-SUPPORT.md)。
 
 ### 3.4 为什么永远有边界？
 
@@ -64,12 +64,12 @@ Chrome 的 DRM CDM 把密钥放在浏览器无法被扩展访问的地方，这�
 
 - **主要用户**：在 Chrome 中能正常观看公开视频或自己有权保存的内容、想把副本留在本机的人。
 - **核心任务（JTBD）**：「我现在看到这个视频，想把它保存到自己的电脑，稍后离线看 / 归档 / 发给团队；我关心画质、文件是否完整、它去了哪里，以及不要为保存一个视频额外装一套服务。」
-- **显式非目标**：绕过 DRM、付费墙、访问控制，批量抓取受保护内容，下载 YouTube 等使用专有签名/反爬的站点，直播录制，媒体转码/剪辑套件，跨浏览器发布。
+- **显式非目标**：绕过 DRM、付费墙、访问控制或机器人验证，批量抓取受保护内容，破解 YouTube 等站点的专有签名或实现私有 SABR 客户端，直播录制，媒体转码/剪辑套件，跨浏览器发布。
 
 ## 5. 产品原则
 
 1. **本地优先（Local-first）**：清单、分片、密钥和合并数据只在本机处理；没有后端可配。
-2. **通用优先（Generic before site-specific）**：标准协议覆盖大部分网页；站点细节仅服务展示。
+2. **通用优先（Generic before site-specific）**：标准协议覆盖大部分网页；站点适配只翻译公开播放信息到标准计划，不复制下载/合并引擎，不绕过边界。
 3. **诚实边界（Honest failure）**：不可保存时说明原因；不列出假候选。
 4. **任务有始有终（Durable jobs）**：任何下载都能在弹窗里看到状态，支持取消、重试和打开位置。
 5. **低侵入（Low intrusion）**：不替换播放器、不弹广告、不常驻大按钮、不读取或上传页面 cookie。
@@ -91,6 +91,8 @@ Chrome 的 DRM CDM 把密钥放在浏览器无法被扩展访问的地方，这�
 | 直链交给 `chrome.downloads` 原生下载 | 最快，保留 Chrome 的进度、中断处理 | 站点需要特殊 Referer/页面上下文时可能失败 |
 | 足够大的可见 `<video>` 悬停/聚焦时显示悬浮保存按钮 | 保存动作应贴着用户正在看的那条视频；X 等 blob/MSE 播放器也必须能一键定位 | 直链可直接判断；blob/MSE 需后台确认该元素已映射到可保存流（contextId），无真实流的 blob-only 仍隐藏；候选映射依赖播放器顺序，需持续真实站点回归 |
 | 不递归遍历所有元素的 shadow root | 信息流页面每次变更遍历全 DOM 的成本不可接受（每 2 秒 + 高频 mutation） | closed/open shadow root 内的视频主要依赖网络嗅探；有公开清单仍能被发现 |
+| 站点适配产出标准计划，而不是新下载器 | Bilibili 公开 playurl DASH 映射到现有单文件 DASH 计划；YouTube 页面自带的 HLS/无签名直连 URL 复用现有 HLS 或同一 DASH 计划 | 只支持站点公开接口/页面实际给出的流；私有协议、签名与受保护内容明确拒绝，接口变化需要维护适配层；YouTube 现代网页常见 SABR-only，因此不保证任意视频可保存 |
+| Bilibili CDN 使用会话级 DNR Referer 规则 | CDN 要求页面 Referer；规则仅匹配公开 playurl 返回的 CDN 主机，仅修改扩展自身发出的请求 | 需要 `declarativeNetRequestWithHostAccess` 权限；规则仅存活于当前浏览器会话；不修改标签页流量 |
 
 ## 7. 范围与验收定义
 
@@ -108,6 +110,12 @@ Chrome 的 DRM CDM 把密钥放在浏览器无法被扩展访问的地方，这�
 ### 7.2 不在 1.0.0 范围
 
 DRM、登录/付费墙绕过、YouTube 等专有签名、直播、多 Period DASH、字幕/裁剪/转码编辑、跨浏览器。
+
+### 7.2.1 Unreleased 站点适配范围
+
+- Bilibili 公开普通投稿（`/video/BV…`、`/video/av…`）：读取当前会话公开 playurl DASH 并本机合并；番剧、付费、登录绕过不在范围。
+- YouTube：仅当页面自带 `playerResponse` 暴露标准 `hlsManifestUrl` 或无签名直连 URL 时可保存；SABR-only、仅 `signatureCipher`、机器人/登录/内容验证明确拒绝且不创建任务。
+- 验收证据与消融实验见 [docs/SITE-SUPPORT.md](docs/SITE-SUPPORT.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
 ### 7.3 「问题被解决」的可验证判据
 
