@@ -49,8 +49,9 @@ export async function engineRequest(type, payload = {}, { timeoutMs = 35_000, re
   throw lastError || new Error('OFFSCREEN_NO_RESPONSE');
 }
 
-export async function engineInspect(url, kind) {
-  const response = await engineRequest('engine.inspect', { url, kind }, { timeoutMs: 38_000, retries: 4 });
+export async function engineInspect(url, kind, plan = null) {
+  const payload = { url, kind }; if (plan) payload.plan = plan;
+  const response = await engineRequest('engine.inspect', payload, { timeoutMs: 38_000, retries: 4 });
   if (!response) throw Object.assign(new Error('本地处理组件未响应'), { code: 'ENGINE_UNAVAILABLE' });
   if (!response.ok) throw Object.assign(new Error(response.error?.message || '无法读取视频清单'), { code: response.error?.code || 'INSPECT_FAILED' });
   return response;

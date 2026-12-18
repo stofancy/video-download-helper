@@ -9,6 +9,7 @@ import { chooseBudgetVariant, evaluateStreamBudget } from '../shared/budget.js';
 const FETCH_TIMEOUT_MS = 30_000;
 const INSPECT_TIMEOUT_MS = 25_000;
 const SEGMENT_CONCURRENCY = 4;
+const SINGLE_RANGE_CHUNK_BYTES = 4 * 1024 * 1024;
 const BLOB_TTL_MS = 15 * 60_000;
 
 class EngineError extends Error {
@@ -25,7 +26,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || message.target !== 'offscreen') return undefined;
   if (message.type === 'engine.ping') { sendResponse({ ok: true }); return false; }
   if (message.type === 'engine.inspect') {
-    inspectStream(message.url, message.kind).then(sendResponse, (error) => sendResponse({ ok: false, error: publicError(error) }));
+    inspectStream(message.url, message.kind, message.plan).then(sendResponse, (error) => sendResponse({ ok: false, error: publicError(error) }));
     return true;
   }
   if (message.type === 'engine.budget') {
@@ -156,11 +157,11 @@ function releaseBlob(jobId) {
   blobs.delete(jobId);
 }
 
-async function inspectStream(url, kind) {
+async function inspectStream(url, kind, plan = null) {
   const safeUrl = normalizeHttpUrl(url);
   if (!safeUrl) throw new EngineError('INVALID_URL', '视频链接无效');
   if (kind === MEDIA_KIND.HLS) return inspectHls(safeUrl);
-  if (kind === MEDIA_KIND.DASH) return inspectDash(safeUrl);
+  if (kind === MEDIA_KIND.DASH) return inspectDash(safeUrl, plan);
   throw new EngineError('UNSUPPORTED_KIND', '该视频无需分析画质');
 }
 
@@ -205,9 +206,9 @@ function parseHlsAttributes(line) {
 }
 
 async function planHlsBudget(url, { preference = 'best', targetHeight = null } = {}) {
-  const text = await withFetchTimeout(url, { credentials: 'include', cache: 'no-store' }, undefined, FETCH_TIMEOUT_MS, async (response) => {
+  const text = await withFetchTimeout(url, { credentials: 'include', cache: 'no-store' }, undefined, FETCH_TIMEOUT_MS, async (response, resetTimeout) => {
     if (!response.ok) throw new EngineError('MANIFEST_HTTP', `读取 HLS 清单失败（HTTP ${response.status}）`);
-    return response.text();
+    return readBodyText(response, resetTimeout);
   });
   const lines = text.split(/\r?\n/).map((line) => line.trim());
   const variants = []; let selectedUri = null;
@@ -225,9 +226,9 @@ async function planHlsBudget(url, { preference = 'best', targetHeight = null } =
     const thumb = chooseBudgetVariant(variants, { preference, targetHeight });
     if (thumb) chosen = thumb; else return { variants: [], duration: null };
     selectedUri = new URL(chosen.uri, url).href;
-    const media = await withFetchTimeout(selectedUri, { credentials: 'include', cache: 'no-store' }, undefined, FETCH_TIMEOUT_MS, async (response) => {
+    const media = await withFetchTimeout(selectedUri, { credentials: 'include', cache: 'no-store' }, undefined, FETCH_TIMEOUT_MS, async (response, resetTimeout) => {
       if (!response.ok) throw new EngineError('MANIFEST_HTTP', `读取 HLS 媒体清单失败（HTTP ${response.status}）`);
-      return response.text();
+      return readBodyText(response, resetTimeout);
     });
     let duration = 0; for (const line of media.split(/\r?\n/)) { const m = /^#EXTINF:([0-9.]+)/.exec(line.trim()); if (m) duration += Number(m[1]); }
     return { variants: [{ ...chosen, id: 'plan:0', duration: duration > 0 ? duration : null }], duration: duration > 0 ? duration : null };
@@ -241,6 +242,7 @@ async function checkStreamBudget(message) {
   if (maxMegabytes <= 0) return { ok: true, allowed: true, expectedBytes: null, limitBytes: null, message: '' };
   let planned;
   if (message.kind === MEDIA_KIND.HLS) planned = await planHlsBudget(message.url, { preference: message.preference, targetHeight: message.targetHeight });
+  else if (message.plan) { const period = planPeriod(message.plan); planned = { variants: period.video.map((rep) => dashVariant(period, rep)), duration: period.duration }; }
   else { const { period } = await loadMpd(message.url, undefined); planned = { variants: period.video.map((rep) => dashVariant(period, rep)), duration: period.duration }; }
   return { ok: true, ...evaluateStreamBudget({ variants: planned.variants, duration: planned.duration, targetHeight: message.targetHeight, preference: message.preference || 'best', maxMegabytes }) };
 }
@@ -346,11 +348,14 @@ async function convertHls(spec, context) {
 }
 
 async function loadMpd(url, signal) {
-  return withFetchTimeout(url, { credentials: 'include', cache: 'no-store' }, signal, FETCH_TIMEOUT_MS, async (response) => {
+  return withFetchTimeout(url, { credentials: 'include', cache: 'no-store' }, signal, FETCH_TIMEOUT_MS, async (response, resetTimeout) => {
     if (!response.ok) throw new EngineError('MANIFEST_HTTP', `读取 DASH 清单失败（HTTP ${response.status}）`);
-    const text = await response.text();
+    const text = await readBodyText(response, resetTimeout);
+    // Redirected manifests resolve relative SegmentTemplate/BaseURL entries
+    // against the final response URL, not the original request URL.
+    const baseUrl = response.url || url;
     let mpd;
-    try { mpd = parseMpd(text, url); } catch (error) { throw new EngineError('DASH_INVALID', String(error?.message || 'DASH 清单解析失败')); }
+    try { mpd = parseMpd(text, baseUrl); } catch (error) { throw new EngineError('DASH_INVALID', String(error?.message || 'DASH 清单解析失败')); }
     if (mpd.type === 'dynamic') throw new EngineError('LIVE_UNSUPPORTED', '这是直播流。当前版本只保存点播或回放。');
     if (mpd.periodCount > 1) throw new EngineError('DASH_MULTI_PERIOD', '这份 DASH 清单包含多个 Period（广告或拼接片段），当前版本暂不支持。');
     const period = mpd.periods[0];
@@ -368,77 +373,116 @@ function dashVariant(period, videoRep) {
   const audioRep = pickBestAudio(period.audio);
   const videoBitrate = Number(videoRep.bandwidth) || 0; const audioBitrate = audioRep ? Number(audioRep.bandwidth) || 0 : 0;
   const duration = Number.isFinite(period.duration) && period.duration > 0 ? period.duration : null;
-  const codecs = [videoRep.codecs, audioRep?.codecs].filter(Boolean).join(' + ') || videoRep.codecs || '';
+  const audioCodec = audioRep?.codecs || videoRep.audioCodec || '';
+  const codecs = [videoRep.codecs, audioCodec].filter(Boolean).join(' + ') || videoRep.codecs || '';
   return {
-    id: `dash:${period.video.indexOf(videoRep)}`,
+    id: videoRep.trackKey ? `dash:${videoRep.trackKey}` : `dash:${period.video.indexOf(videoRep)}`,
     width: videoRep.width, height: videoRep.height, bandwidth: videoBitrate + audioBitrate,
-    bitrate: videoBitrate + audioBitrate, codec: videoRep.codecs || '', audioCodec: audioRep?.codecs || '',
+    bitrate: videoBitrate + audioBitrate, codec: videoRep.codecs || '', audioCodec,
     codecs, duration, fps: videoRep.frameRate,
     estimatedBytes: (videoBitrate + audioBitrate) && duration ? ((videoBitrate + audioBitrate) * duration) / 8 : null,
     live: false,
   };
 }
 
-async function inspectDash(url) {
-  const { period } = await loadMpd(url, undefined);
+async function inspectDash(url, plan = null) {
+  const { period } = plan ? { period: planPeriod(plan) } : await loadMpd(url, undefined);
   const variants = period.video.map((rep) => dashVariant(period, rep));
   return { ok: true, kind: MEDIA_KIND.DASH, variants: sortVariants(variants), duration: Number.isFinite(period.duration) ? period.duration : null };
 }
 
+function planPeriod(plan) {
+  if (!plan || typeof plan !== 'object' || !Array.isArray(plan.video) || !plan.video.length) {
+    throw new EngineError('DASH_NO_VIDEO', '站点播放信息中没有可保存的视频轨道');
+  }
+  const video = plan.video.filter((rep) => rep && rep.single && Array.isArray(rep.urls) && rep.urls.length);
+  const audio = (Array.isArray(plan.audio) ? plan.audio : []).filter((rep) => rep && rep.single && Array.isArray(rep.urls) && rep.urls.length);
+  if (!video.length) throw new EngineError('DASH_NO_VIDEO', '站点播放信息中没有可保存的视频轨道');
+  const duration = Number(plan.duration);
+  return { duration: Number.isFinite(duration) && duration > 0 ? duration : null, video, audio };
+}
+
+async function readBodyBytes(response, resetTimeout) {
+  resetTimeout();
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buffer = new Uint8Array(await response.arrayBuffer()); resetTimeout(); return buffer;
+  }
+  const reader = response.body.getReader();
+  const chunks = []; let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value?.byteLength) { chunks.push(value); length += value.byteLength; resetTimeout(); }
+    }
+  } finally { try { reader.releaseLock(); } catch { /* already released */ } }
+  const bytes = new Uint8Array(length); let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return bytes;
+}
+
+async function readBodyText(response, resetTimeout) {
+  return new TextDecoder().decode(await readBodyBytes(response, resetTimeout));
+}
+
+// timeoutMs is an idle deadline: it covers waiting for response headers and is
+// re-armed whenever a body chunk arrives. A large-but-progressing single-file
+// stream is therefore not killed by an arbitrary total-duration limit.
 async function withFetchTimeout(url, options, outerSignal, timeoutMs, onResponse) {
   if (outerSignal?.aborted) throw new EngineError('CANCELED', '下载已取消');
   const controller = new AbortController();
   let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  let timer = null;
+  const resetTimeout = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  };
   const abortOuter = () => controller.abort();
   outerSignal?.addEventListener('abort', abortOuter, { once: true });
   try {
+    resetTimeout();
     const response = await fetch(url, { ...options, signal: controller.signal });
-    // Keep the deadline active while the response body is read. Resolving
-    // fetch() only means the headers arrived; a stalled body could otherwise
-    // leave a DASH job "downloading" forever.
-    return await onResponse(response);
+    resetTimeout();
+    return await onResponse(response, resetTimeout);
   } catch (error) {
     if (error instanceof EngineError) throw error;
     if (outerSignal?.aborted) throw new EngineError('CANCELED', '下载已取消');
     if (timedOut) throw new EngineError('NETWORK_ERROR', '请求超时');
     throw new EngineError('NETWORK_ERROR', '网络请求失败');
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
     outerSignal?.removeEventListener('abort', abortOuter);
   }
 }
 
 async function fetchResource(url, range, signal, timeoutMs = FETCH_TIMEOUT_MS) {
+  const target = Array.isArray(url) ? url[0] : url;
   const headers = {};
   if (range) headers.Range = `bytes=${range.start}-${range.end}`;
-  return withFetchTimeout(url, { credentials: 'include', cache: 'no-store', headers }, signal, timeoutMs, async (response) => {
-    if (!response.ok) {
-      if (range && response.status === 200) {
-        const all = new Uint8Array(await response.arrayBuffer());
-        return all.slice(range.start, Math.min(all.byteLength, range.end + 1));
-      }
-      throw new EngineError('PART_HTTP', `读取视频分片失败（HTTP ${response.status}）`);
-    }
+  return withFetchTimeout(target, { credentials: 'include', cache: 'no-store', headers }, signal, timeoutMs, async (response, resetTimeout) => {
+    if (!response.ok) throw new EngineError('PART_HTTP', `读取视频分片失败（HTTP ${response.status}）`);
     if (range && response.status === 200) {
-      const all = new Uint8Array(await response.arrayBuffer());
+      const all = await readBodyBytes(response, resetTimeout);
       return all.slice(range.start, Math.min(all.byteLength, range.end + 1));
     }
-    return new Uint8Array(await response.arrayBuffer());
+    return readBodyBytes(response, resetTimeout);
   });
 }
 
 async function fetchResourceWithRetry(url, range, signal, attempts = 3) {
+  const targets = (Array.isArray(url) ? url : [url]).filter((item) => normalizeHttpUrl(item));
+  if (!targets.length) throw new EngineError('INVALID_URL', '视频分片缺少有效地址');
+  const maxAttempts = Math.max(attempts, Math.min(targets.length, 6));
   let lastError = null;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     try {
-      const bytes = await fetchResource(url, range, signal);
+      const bytes = await fetchResource(targets[attempt % targets.length], range, signal);
       if (!bytes.byteLength) throw new EngineError('EMPTY_PART', '视频分片为空');
       return bytes;
     } catch (error) {
       if (error?.code === 'CANCELED' || signal?.aborted) throw error;
       lastError = error;
-      if (attempt < attempts - 1) await delay(350 * (attempt + 1), signal);
+      if (attempt < maxAttempts - 1) await delay(350 * (attempt + 1), signal);
     }
   }
   throw lastError || new EngineError('PART_HTTP', '读取视频分片失败');
@@ -449,15 +493,77 @@ function planRepresentationUnits(rep) {
   return (rep.init ? 1 : 0) + rep.segments.length;
 }
 
+async function fetchRangeChunkWithRetry(targets, start, end, signal, attempts = 3) {
+  const maxAttempts = Math.max(attempts, Math.min(targets.length, 6));
+  let lastError = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const result = await withFetchTimeout(targets[attempt % targets.length], {
+        credentials: 'include', cache: 'no-store', headers: { Range: `bytes=${start}-${end}` },
+      }, signal, FETCH_TIMEOUT_MS, async (response, resetTimeout) => {
+        if (response.status === 416) {
+          try { await response.body?.cancel?.(); } catch { /* noop */ }
+          return { status: 416, bytes: new Uint8Array(0), total: null };
+        }
+        if (response.status !== 206 && response.status !== 200) {
+          throw new EngineError('PART_HTTP', `读取视频分片失败（HTTP ${response.status}）`);
+        }
+        const contentRange = response.headers.get('content-range') || '';
+        const match = /bytes\s+\d+-\d+\/(\d+)/i.exec(contentRange);
+        const total = match ? Number(match[1]) : null;
+        const bytes = await readBodyBytes(response, resetTimeout);
+        return { status: response.status, bytes, total: Number.isFinite(total) && total > 0 ? total : null };
+      });
+      if (result.status === 416) {
+        if (start > 0) return result;
+        throw new EngineError('PART_HTTP', '读取视频分片失败（HTTP 416）');
+      }
+      if (!result.bytes.byteLength) throw new EngineError('EMPTY_PART', '视频分片为空');
+      return result;
+    } catch (error) {
+      if (error?.code === 'CANCELED' || signal?.aborted) throw error;
+      lastError = error;
+      if (attempt < maxAttempts - 1) await delay(350 * (attempt + 1), signal);
+    }
+  }
+  throw lastError || new EngineError('PART_HTTP', '读取视频分片失败');
+}
+
+// Site plans usually expose one complete fMP4 track per Representation. Fetch
+// it in bounded byte ranges when the CDN supports Range, and accept a spec-
+// ignoring 200 response as a single progress-reset stream instead of aborting a
+// large transfer at an arbitrary 30-second total deadline.
+async function downloadSingleRepresentation(rep, targets, signal) {
+  const urls = targets.filter((item) => normalizeHttpUrl(item));
+  if (!urls.length) throw new EngineError('DASH_INVALID', 'DASH 表示缺少媒体地址');
+  const parts = []; let offset = 0; let total = null;
+  for (let index = 0; index < 100_000; index += 1) {
+    const end = total !== null ? Math.min(total - 1, offset + SINGLE_RANGE_CHUNK_BYTES - 1) : offset + SINGLE_RANGE_CHUNK_BYTES - 1;
+    const requestedBytes = end - offset + 1;
+    const result = await fetchRangeChunkWithRetry(urls, offset, end, signal);
+    if (result.status === 416) { if (offset > 0) break; throw new EngineError('PART_HTTP', '读取视频分片失败（HTTP 416）'); }
+    if (result.status === 200) {
+      // Server ignored Range: this is the complete body from offset zero.
+      return { bytes: result.bytes, parts: null };
+    }
+    parts.push(result.bytes); offset += result.bytes.byteLength;
+    if (result.total !== null) total = result.total;
+    if (total !== null && offset >= total) break;
+    if (total === null && result.bytes.byteLength < requestedBytes) break;
+  }
+  return { bytes: null, parts };
+}
+
 async function downloadRepresentation(rep, signal, onUnit) {
   const totalUnits = planRepresentationUnits(rep);
   let doneUnits = 0;
   const tick = () => { doneUnits += 1; onUnit(doneUnits, totalUnits); };
   if (rep.single) {
-    if (!rep.singleUrl) throw new EngineError('DASH_INVALID', 'DASH 表示缺少媒体地址');
-    const bytes = await fetchResourceWithRetry(rep.singleUrl, null, signal);
+    const targets = Array.isArray(rep.urls) && rep.urls.length ? rep.urls : [rep.singleUrl];
+    if (!targets.filter(Boolean).length) throw new EngineError('DASH_INVALID', 'DASH 表示缺少媒体地址');
+    const { bytes, parts } = await downloadSingleRepresentation(rep, targets, signal);
     tick();
-    return new Blob([bytes], { type: rep.mimeType || 'video/mp4' });
+    return bytes ? new Blob([bytes], { type: rep.mimeType || 'video/mp4' }) : new Blob(parts, { type: rep.mimeType || 'video/mp4' });
   }
   const parts = new Array(totalUnits);
   let cursor = 0; let initIndex = 0;
@@ -484,12 +590,13 @@ async function downloadRepresentation(rep, signal, onUnit) {
 }
 
 async function convertDash(spec, context) {
-  const { period } = await loadMpd(spec.url, context.signal);
+  const { period } = spec.plan ? { period: planPeriod(spec.plan) } : await loadMpd(spec.url, context.signal);
   context.checkAbort();
   let videoRep = null; let audioRep = null;
-  const requested = /^dash:(\d+)$/.exec(String(spec.variantId || ''));
-  if (requested) {
-    videoRep = period.video[Number(requested[1])] || null;
+  if (spec.variantId) {
+    const options = period.video.map((rep) => dashVariant(period, rep));
+    const selected = options.find((item) => item.id === String(spec.variantId)) || null;
+    videoRep = selected ? period.video[options.indexOf(selected)] : null;
     if (!videoRep) throw new EngineError('VARIANT_GONE', '所选画质已不在清单中，请重新扫描后选择');
   } else {
     const options = period.video.map((rep) => dashVariant(period, rep));
@@ -583,7 +690,7 @@ async function convertDash(spec, context) {
     context.reportProgress(0.98, 'processing');
     return {
       bytes: output.target.buffer, mimeType: 'video/mp4', duration: Number.isFinite(videoDuration) ? videoDuration : (Number.isFinite(period.duration) ? period.duration : null),
-      quality: { id: `dash:${period.video.indexOf(videoRep)}`, width: videoRep.width, height: videoRep.height, bandwidth: (Number(videoRep.bandwidth) || 0) + (Number(audioRep?.bandwidth) || 0) },
+      quality: { id: dashVariant(period, videoRep).id, width: videoRep.width, height: videoRep.height, bandwidth: (Number(videoRep.bandwidth) || 0) + (Number(audioRep?.bandwidth) || 0) },
     };
   } finally {
     try { videoInput.dispose(); } catch { /* noop */ }

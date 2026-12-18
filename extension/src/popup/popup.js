@@ -15,7 +15,7 @@ const ui = {
 };
 
 const state = {
-  tabId: null, supported: true, page: null, candidates: [], opaqueCount: 0, jobs: [], settings: normalizeSettings({}),
+  tabId: null, supported: true, page: null, candidates: [], opaqueCount: 0, notice: '', jobs: [], settings: normalizeSettings({}),
   view: 'media', loading: true, error: null, openTrayUrl: null, inspecting: new Set(), trayErrors: new Map(),
   busy: new Set(), jobsRenderPending: false, pointerDown: false,
 };
@@ -130,6 +130,7 @@ function applyPageResponse(response) {
   if (state.page?.id) state.tabId = state.page.id;
   state.candidates = Array.isArray(response.candidates) ? response.candidates : [];
   state.opaqueCount = Number(response.opaqueCount) || 0;
+  state.notice = String(response.notice || '');
   if (response.settings) state.settings = normalizeSettings(response.settings);
   state.loading = false; state.error = null;
   if (state.openTrayUrl && !state.candidates.some((candidate) => candidate.url === state.openTrayUrl)) state.openTrayUrl = null;
@@ -155,6 +156,12 @@ function renderEmpty() {
   let showSteps = true; let showAction = true; let note = '';
   if (state.error) { title = '读取当前页面失败'; desc = state.error; showSteps = false; showAction = true; }
   else if (!state.supported) { title = '这个页面不受支持'; desc = '请在以 http:// 或 https:// 开头的普通网页中使用。浏览器内部页面、扩展页面或本地文件无法读取。'; showSteps = false; showAction = false; }
+  else if (state.notice) {
+    showSteps = false;
+    title = '当前视频暂时无法保存';
+    desc = state.notice;
+    note = state.opaqueCount > 0 ? `检测到 ${state.opaqueCount} 个 blob: 视频。扩展不会伪造候选，也不会绕过站点限制。` : '扩展不会伪造候选，也不会绕过站点限制。';
+  }
   else if (state.opaqueCount > 0) {
     showSteps = false;
     title = '检测到视频，但还没有可保存的流';
@@ -184,7 +191,8 @@ function chipsFor(candidate) {
     const duration = preferred?.duration || candidate.inspect.duration || candidate.duration; if (duration) chips.push(formatDuration(duration));
     if (!chips.length) chips.push('没有可用画质');
   } else {
-    chips.push(candidate.kind === MEDIA_KIND.HLS ? 'HLS 流' : 'DASH 流');
+    const providerLabel = candidate.provider === 'bilibili' ? 'Bilibili' : candidate.provider === 'youtube' ? 'YouTube' : '';
+    chips.push(candidate.kind === MEDIA_KIND.HLS ? (providerLabel ? `${providerLabel} · HLS` : 'HLS 流') : (providerLabel ? `${providerLabel} · DASH` : 'DASH 流'));
     if (candidate.width && candidate.height) chips.push(`${Math.round(candidate.width)}×${Math.round(candidate.height)}`);
     if (candidate.duration) chips.push(formatDuration(candidate.duration));
     if (chips.length === 1) chips.push('点击选择画质');

@@ -1,4 +1,4 @@
-# 架构说明（1.1.5）
+# 架构说明（1.1.5 + Unreleased 站点适配）
 
 ## 1. 总览
 
@@ -14,6 +14,7 @@
 ┌────────────────────────────────── MV3 Service Worker ──────────────────────────────────┐
 │  webRequest（只读 onBeforeRequest / onHeadersReceived）→ tab-registry                    │
 │    · 分类直链 / HLS / DASH · 过滤分片 · 去重 · HLS 主/子清单探测 · 候选合并排序          │
+│  providers：Bilibili playurl / YouTube playerResponse → 标准计划 + 会话 Referer 规则    │
 │  job-store：chrome.storage.local 中的任务记录（状态、进度、文件名、错误、重试信息）         │
 │  service-worker：消息路由 · 下载生命周期 · 取消/重试 · 下载事件同步 · 工具栏状态 renderer    │
 │  engine-bridge：管理 offscreen 生命周期、启动握手、RPC 重试                             │
@@ -47,6 +48,7 @@
 | [`extension/src/shared/toolbar.js`](extension/src/shared/toolbar.js) | 纯函数：从任务列表汇总工具栏角标/tooltip；活动任务优先、单任务取整、多任务平均、封顶 99% |
 | [`extension/src/content/content.js`](extension/src/content/content.js) | 扫描 `<video>`；提取标题/封面/时长/分辨率/源；向 background 发送快照；注入悬浮按钮与 toast；监听设置变化；不修改播放器 |
 | [`extension/src/background/tab-registry.js`](extension/src/background/tab-registry.js) | 每 tab 的临时检测状态（`storage.session` + 内存）；webRequest 只读监听；MIME/Content-Length/Content-Disposition 升级；HLS 主清单探测；DOM 帧合并；候选去重/排序/隐藏 |
+| [`extension/src/background/providers.js`](extension/src/background/providers.js) | 站点薄适配（自用）：Bilibili 公开 view/playurl DASH → 标准 DASH 单文件计划 + 仅扩展请求的会话级 Referer 规则（任务结束清理），仅拒绝实际试看/DRM；YouTube 页面 `playerResponse` → HLS/DASH 条件计划或诚实拒绝；不持久化短期签名 URL |
 | [`extension/src/background/engine-bridge.js`](extension/src/background/engine-bridge.js) | `chrome.offscreen` 创建/复用、ping 握手（30×100ms）、RPC 重试、空闲关闭守卫 |
 | [`extension/src/background/job-store.js`](extension/src/background/job-store.js) | 任务持久化（`vdh.jobs.v1`）、去噪/规范化、30 天 & 80 条保留、公开字段脱敏 |
 | [`extension/src/background/service-worker.js`](extension/src/background/service-worker.js) | 所有 UI/内容消息入口、下载编排、`chrome.downloads` 事件同步、取消/重试/清除、offscreen 完成事件、下载质量文件名修正、启动恢复 |
@@ -71,7 +73,19 @@
 4. **请求完成/失败**：清理 `sniffPending`，避免增长。
 5. **去重**：按 URL 合并；记录 `firstSeen`、`lastSeen`、`mimeType`、`size`、`fileName`、`frameId`；每 tab 最多 48 个网络候选，超出淘汰最早；用户点 × 的 URL 进入 `dismissed`（刷新/导航后清除）。
 
-**分类原则**：对网络直接文件，Direct 只来自完整文件请求，而不是任意 XHR 片段。`googlevideo.com` 主动过滤，不制造 YouTube 可用的假象。
+**分类原则**：对网络直接文件，Direct 只来自完整文件请求，而不是任意 XHR 片段。`googlevideo.com` 在通用网络与 DOM 候选中都主动过滤，不制造 YouTube 可用的假象；YouTube 只有 `providers.js` 明确从页面 `playerResponse` 读到标准 HLS 或无签名直连地址时才产生站点候选。
+
+### 3.1.1 站点适配层（Bilibili / YouTube，自用）
+
+- **触发**：`getMergedCandidates` 默认不解析站点；只有打开弹窗、悬停浮窗、点击保存等明确调用传 `resolveProvider:true` 时才识别当前页面的 Bilibili `/video/BV…`/`/video/av…` 或 YouTube watch/shorts/embed/live 页面并发起站点请求。缓存以稳定的 `providerPageKey`（Bilibili id+page / YouTube videoId）为 key，成功约 20s、失败约 5s；重新扫描可强制失效。被动工具栏刷新不触发站点请求。
+- **Bilibili**：service worker 带当前会话凭据请求公开 `x/web-interface/view`（标题、封面、分 P cid）与 `x/player/playurl?fnval=4048&fnver=0&fourk=1&qn=127`；仅使用返回的 `dash.video/audio`。同分辨率优先 H.264（codec id 7 / `avc1`），音频优先 AAC；构建单文件 Representation 计划，URL 列表优先官方 `bilivideo.com` 镜像、PCDN 靠后。解析时从计划 URL 提取 CDN 主机并写入 **session** DNR 规则：仅对扩展自身发往这些主机的 fetch 添加 `Referer: https://www.bilibili.com/`，不触碰页面流量。番剧/付费/登录限制不绕过，失败返回具体原因。
+- **YouTube（自用）**：明确操作触发后 service worker 请求规范 watch 页面（带当前会话凭据），用括号配平解析页面自带的 `var ytInitialPlayerResponse = {…}`：
+  - `playabilityStatus=OK` 且有 `hlsManifestUrl` → 一个 `kind=hls` 候选，直接复用现有 HLS 检视/转换；
+  - 有 `url` 且无 `signatureCipher/cipher` 的自适应视频+音频 → 单文件 DASH 计划（优先 AVC/AAC，同分辨率去重）；有 `hlsManifestUrl` 时复用 HLS 路径，候选/meta 只存规范页面 URL，清单地址作为短期 `mediaUrl` 仅内存使用并在每次执行/重试重新解析；
+  - 仅有 `formats` 渐进式无签名 MP4 → 同一 DASH 计划（内嵌音轨分支）；SABR-only、仅签名、机器人/登录/内容验证、页面无法解析 → 0 候选 / 0 任务，原因进入 notice；不破解签名或绕过验证。
+- **Bilibili 校验与规则**：`resolveBilibili` 仅有 `is_preview`/`is_drm` 或明显短于正片的试看片段时拒绝，不因付费/充电标记拦截当前会话已获完整正片；DNR Referer 规则只在 Bilibili 任务开始前安装，条件限定 `tabIds:[TAB_ID_NONE]` 与 `resourceTypes` 仅 `xmlhttprequest`，只影响扩展自身 fetch，全部 Bilibili 任务结束/取消/失败后移除。
+- **不透明视频映射**：站点候选与 DOM 快照中主 `<video>`（优先正在播放者）的稳定 `contextId` 关联，使 blob/MSE 视频上的悬浮按钮和 `content.quickDownload` 能精确定位站点候选。
+- **计划传递**：短期计划只保存在后台内存缓存（约 60s）和本次任务消息中；持久化任务只保存规范页面 URL 与 `source.provider`，重试/Service Worker 重启后重新解析拿新鲜地址。
 
 ### 3.2 HLS 主/子清单折叠
 
@@ -133,6 +147,8 @@ download.start → 创建 job (queued/preparing) → engine.start（立即 accep
 
 **DASH 两路流合并要点**：先分别下载 Representation 的 init 与媒体分片组成 Blob，再用 `Input(BlobSource)` 读取。Output 处于 pending 时同时 `Conversion.init(..., {composable:true, video/audio})`，然后 `output.start()`，并行执行两个 conversion，最后 `output.finalize()`。这会重新封装为普通 MP4（不是分片 MP4 拼接），并保持音画轨道。
 
+**站点计划复用要点**：`engine.inspect`、`engine.budget`、`engine.start` 可携带后台解析出的可选 `plan`（`{ duration, video:[single rep…], audio:[single rep…] }`）；`engine.js` 中 `planPeriod` 校验后直接进入既有 `dashVariant` / `downloadRepresentation` / composable Conversion，跳过 MPD 拉取，不新增任务类型。`downloadRepresentation` 的单文件分支对 Bilibili 主/备 CDN URL 列表失败轮换重试，并在 CDN 支持 Range 时按 4 MiB 分块顺序下载（服务器忽略 Range 返回 200 时按单条流接受）；所有 fetch 的 30s 超时是空闲超时（收到 body 数据即重置），不是整个大文件的总时长上限。预算预检对计划同样只做估算，不请求分片。
+
 **Blob URL 交接**：offscreen 与 service worker 同属扩展源；`engine.completed` 回传 `blob:chrome-extension://…` URL，service worker 用 `chrome.downloads.download` 可以访问。offscreen 保留 Blob 15 分钟作为兜底，下载结束/失败/取消时 background 调 `engine.release(jobId)` 显式 `revokeObjectURL`。空闲关闭前 `engine.state` 检查 active/queued/blobs，三者皆空才关。
 
 ### 4.3 任务状态
@@ -180,7 +196,7 @@ download.start → 创建 job (queued/preparing) → engine.start（立即 accep
 - **URL 限制**：registry 与引擎只接受 `http:`/`https:`；blob/data/javascript 不成为候选/任务；`engine.completed` 回传的 `blobUrl` 必须 `blob:chrome-extension://` 前缀；
 - **路径安全**：模板/标题/目录都算不可信输入；`sanitizeFilename` NFKC、去除非法字符/控制字符/双向控制字符、首尾点空格、Windows 保留设备名加 `_`、长度限制；目录拆分过滤 `.` `..`，最多三层；Chrome `conflictAction:'uniquify'` 防覆盖；
 - **隐私**：无遥测/无后端/无账号；tab 检测缓存放 `storage.session` 且 tab 移除时清理；`storage.local` 只有 settings/jobs；不读取 cookies API、不注入页面脚本；
-- **最小权限**：`downloads`、`storage`、`offscreen`、`webRequest` + http/https host。没有 `cookies`、`history`、`scripting`、`management` 等。
+- **最小权限**：`downloads`、`storage`、`offscreen`、`webRequest`、`declarativeNetRequestWithHostAccess` + http/https host。DNR 仅用于会话级修改扩展自身发往 Bilibili 计划内 CDN 主机的 Referer；没有 `cookies`、`history`、`scripting`、`management` 等。
 - **资源上限**：网络候选 48/tab、DOM 媒体 24/帧、隐藏集合 200、pending sniff 400、HLS info 64、DASH 分片 100,000 防护、时间线条目 20,000、并发分片 4、Blob TTL 15 分钟、任务 80 条。
 
 ### 5.3 已知可靠性边界
@@ -189,5 +205,6 @@ download.start → 创建 job (queued/preparing) → engine.start（立即 accep
 - 全部媒体字节在内存，超大文件受标签内存限制；
 - Chrome 的下载文件名/目录由 `chrome.downloads.download` 遵循平台规则；已被自动化用真实 Chrome 验证默认路径 `Downloads/Video Download Helper/山野与落日 · 第一集.mp4`；
 - 某些站点对 media 请求返回 `Content-Type: application/octet-stream` 且无扩展名，这种直接文件不会被识别；有清单的 HLS/DASH 不受影响；
+- Bilibili 适配只覆盖公开普通投稿 `/video/…`，只有试看片段/DRM 标记被拒绝；playurl 只返回当前会话获准的画质，接口变更或账号/地区限制会体现为明确错误。YouTube 只在页面自身给出标准 HLS 或无签名直连 URL 时可条件保存（自用）；SABR-only、仅签名、机器人/登录/内容验证明确拒绝，不保证任意视频可用；
 - 多 Period DASH 识别后直接报错，不做不完整首段输出；直播清单同理，避免给用户「看似成功但只有前几秒」的文件；
 - 未对每个站点的登录态/Referer 组合做保证：这类限制会以网络错误/HTTP 错误显示。

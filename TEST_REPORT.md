@@ -15,9 +15,10 @@
 | Service Worker 重启恢复（故障注入） | `node tests/e2e/recovery.mjs` | **通过**：成品 Blob 就绪且尚未交给 Chrome 时强制停止 worker；新 worker 接管同一 Blob 并完成保存，恰好 1 个可播放文件；同时断言活动期间工具栏图标真实显示百分比角标与动态 tooltip |
 | X 多视频归属 + 独立缩略图 + 覆盖层上的悬浮按钮（合成 x.com 源） | `node tests/e2e/x-attribution.mjs` | **通过**：3 条 blob video + 3 条 HLS 请求分别归属到各自 @handle、正文与各自 poster（非共享 logo）；每个 video 上有拦截指针的透明层，先断言 `elementFromPoint` 命中覆盖层，再以真实指针坐标悬停并点击第二条视频的悬浮按钮，创建任务只指向第二条推文的流；focused permalink 视频在 article 外仍正确归属 @solo_dev |
 | X 延迟到达的 HLS 映射（悬停早于清单） | `node tests/e2e/x-attribution.mjs` 延迟子场景 | **通过**：首次指针在覆盖层上悬停时无 HLS，断言不显示假按钮；1.5s 后页面才请求清单，不移动鼠标等待静默重试显现按钮，真实点击创建对应 @late_dev HLS 任务。v1.1.4 的持久 false 缓存会永久隐藏，v1.1.5 修复 |
+| Bilibili / YouTube 条件适配与边界（合成真实站点页面、本地媒体服务器） | `node tests/e2e/site-adapters.mjs` | **9 / 9 通过**：Bilibili 公开 DASH、DNR 限扩展且清理、Range 206、稳定键重试、试看拒绝、付费/充电标记但当前会话完整流可保存；YouTube HLS/自适应/渐进式成功与令牌过期重试、SABR/仅签名/机器人 0 候选/0 任务/0 媒体请求 |
 | 打开文件用户手势 | `node tests/e2e/open-file.mjs` | **通过**：真实点击完成的「打开文件」，popup realm 记录 `chrome.downloads.open(savedDownloadId)` 且 `navigator.userActivation.isActive===true`；无错误 toast |
 | 超大 HLS 预算拦截 + 失败反馈 + 覆盖后重试 | `node tests/e2e/budget-guard.mjs` | **通过**：真实页面声明 4 Gbps × 3 s；默认 1 GB 时任务 `failed/SIZE_BUDGET_EXCEEDED`，工具栏红色 `!`，打开 popup 后清除；**0 个 `.ts` 请求、0 个文件**。通过真实 options 表单改为不限制并重试，下载分片并落盘 1 个可播放 H.264+AAC/640×360/3 s MP4 |
-| 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播 |
+| 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播；Bilibili 公开投稿 360p 完整下载并 ffprobe 验证；YouTube 真实页面触发机器人验证时确认 0 候选 / 0 任务 + 明确拒绝提示 |
 | Windows 已安装扩展冒烟（额外） | `VDH_CDP=… VDH_DOWNLOAD_DIR_WSL=… npm run test:installed` | **通过**：直链 / HLS 180p / DASH 分离轨均落盘；额外复现并覆盖了全新配置首次下载超时的重试路径（§3.4） |
 
 端到端全程：**无未捕获的扩展页面异常，无 service worker 未处理错误**。
@@ -167,6 +168,26 @@ E2E 的 `/late_dev/status/54321` 页面先只生成 blob video，1.5 秒后才 `
 
 `open-file.mjs` 在真实完成下载后读取 `chrome.action.getBadgeText/getTitle`，断言绿色 `✓`/颜色与已保存文案；`budget-guard.mjs` 在真实超预算失败后断言红色 `!`、失败标题与颜色，打开 popup 后清除。这样成功和失败两条终态反馈都由真实 Chrome 的端到端路径验收。
 
+### 3.10 Bilibili / YouTube 条件适配与边界（Unreleased，真实 Chrome E2E 9/9）
+
+`tests/e2e/site-adapters.mjs` 使用 Playwright 路由提供规范 `bilibili.com` / `youtube.com` 页面与公开 API/`ytInitialPlayerResponse` JSON；媒体字节由测试内本地 HTTP 服务器提供，因为 offscreen 引擎发出的请求不经 Playwright 路由。没有请求发往真实站点。
+
+| 场景 | 验证内容与独立证据 | 结果 |
+| --- | --- | --- |
+| Bilibili 公开 DASH 适配 | 公有 `view` + `playurl` 夹具返回 360p/480p 的 H.264/HEVC/AV1 与两档 AAC；弹窗只列去重后的 480p/360p 且显示 `H.264 + AAC`（同分辨率保留 H.264）；选择 360p 只请求 360p 视频与最佳 AAC 音频；媒体服务器强制要求 `Referer: https://www.bilibili.com/`，主镜像 503、备份 `/mirror-ok/` 返回真实 fMP4 并支持 Range 206；任务执行时 DNR 会话规则限定 `tabIds:[-1]` 与 `resourceTypes:['xmlhttprequest']`，本地探针页发往同一 CDN 的页面请求 Referer 未被改写；全部任务结束后规则清空；ffprobe 输出 H.264 640×360 + AAC、约 3 s | ✅ |
+| Bilibili 稳定轨道身份与重试 | 独立 `BV1STABLE01` 夹具首次让 360p 分片 503 使任务失败；交换 `playurl` 中 360p/480p 顺序并恢复 CDN，重新扫描后重试只请求 `/flaky-ok/h264-360.m4s` 且 ffprobe 640×360；任务 `source.url` 为规范页面；旧数组下标实现会错取 480p | ✅ |
+| Bilibili 试看片段边界 | `BV1TRIAL001` 夹具在 `playurl` 返回 `is_preview:1` 与短试看时长；0 候选、0 任务并展示不会把试看当正片保存的说明 | ✅ |
+| Bilibili 自用付费/充电内容 | `BV1PAID0001` 的 `view` 带 `is_upower_exclusive/is_paid/rights.pay` 等标记，但当前会话 `playurl` 返回完整正片；不再一刀切拒绝，真实保存 360p 并与 ffprobe 验证通过 | ✅ |
+| YouTube HLS | 页面内联 `var ytInitialPlayerResponse = {…hlsManifestUrl}`，从候选/画质到真实 HLS 转封装；弹窗列出 2 档，选择 `hls:1` 输出 ffprobe H.264 640×360 + AAC；任务只落盘规范 watch 页面 URL，不含清单路径；真实 YouTube 仍仅验证拒绝，成功由合成 E2E 验证 | ✅ |
+| YouTube HLS 令牌过期重试 | `YTHLSRETRY1` 首次 token=first 完成任务，任务记录与 `chrome.storage.local` 不含 `/yt-hls-retry/` 或 token；切到 token=second、重新扫描后重试，旧 token 被拒，重试请求 `?token=second` 再次产出 ffprobe 可播放文件 | ✅ |
+| YouTube 自适应直连 | 页面 `adaptiveFormats` 提供无签名 AVC 360p 与 AAC 直接 URL（含 AV1/Opus 干扰项）；弹窗显示 360p `H.264 + AAC`，本机下载合并输出 ffprobe 单视频 H.264 640×360 + 单音频 AAC；任务 `provider=youtube` | ✅ |
+| YouTube 渐进式 MP4 | `formats` 提供无签名、内嵌音轨完整 MP4 直连 URL；同一 DASH 单文件计划保留内嵌音轨，ffprobe 单视频 H.264 640×360 + 单音频 AAC | ✅ |
+| YouTube 诚实拒绝 | SABR-only（仅 `serverAbrStreamingUrl`）、仅 `signatureCipher`、`LOGIN_REQUIRED` 机器人验证三个合成页面：0 候选、0 任务、0 媒体请求，并展示具体原因（`SABR`/`签名`/`机器人`）和不会绕过 | ✅ |
+
+**定位说明**：本项目个人自用、不打算上架 Chrome Web Store；因此保留页面已公开标准流时的 YouTube 条件保存路径（不破解签名/机器人验证/SABR），不把商店上架政策当作功能裁剪依据。仍需诚实标注：真实 YouTube 公网成功下载尚未验证，SABR-only/仅签名/机器人验证会拒绝；Bilibili 付费/充电标记不拦截当前会话返回的完整正片，但仅试看片段、DRM、登录/地区限制不绕过。
+
+**消融实验（临时扩展副本，不进入生产构建；历史记录）**：把 `tab-registry` 的站点结果固定为 `null` 后，Bilibili 与 YouTube HLS 用例均因无候选失败；让 `installBilibiliRefererRules` 立即返回 0 后，Bilibili 用例因 CDN 403 失败为 `PART_HTTP`；让 `fetchResourceWithRetry` 只使用第一个 URL 后，Bilibili 用例因主镜像 503 失败为 `PART_HTTP`。当前完整实现对应 9/9；问题定义、方案比较和命令见 [`docs/SITE-SUPPORT.md`](docs/SITE-SUPPORT.md)。
+
 ## 4. 产物验证口径
 
 - 所有输出文件都从 Chrome 下载实际写入的 `savedPath` 读取，而不是内存中的预期；
@@ -186,15 +207,17 @@ E2E 的 `/late_dev/status/54321` 页面先只生成 blob video，1.5 秒后才 `
 | Mux HLS 主清单 `https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8` | `media.inspect ok`；5 个画质档：1080p/6.22 Mbps、720p/2.15 Mbps、480p/0.84 Mbps、288p/0.46 Mbps、184p/0.25 Mbps；时长 634.567 s |
 | Akamai DASH `https://dash.akamaized.net/akamai/bbb_30fps/bbb_30fps.mpd` | `media.inspect ok`；10 个视频档（最高 3840×2160/15 Mbps，最低 320×180/0.32 Mbps），30 fps，时长 634.566 s |
 | Mux `test_001/stream.m3u8` 完整下载 | 选择最低档 416×234（H.264+AAC，清单时长 510 s）；任务 `completed`，耗时约 89.75 s；输出 **9,184,931 字节**；ffprobe：格式 duration **510.000000 s**，H.264 416×234 + AAC；实际文件由 Chrome 写入测试临时目录 |
+| 真实 Bilibili 公开投稿 `https://www.bilibili.com/video/BV1GJ411x7h7/`（2026-12-18，无登录，真实 Chrome for Testing） | 候选：DASH，标题“【官方 MV】Never Gonna Give You Up - Rick Astley”；2 档实际可用画质：480p ≈25.1 MB / 360p ≈14 MB（H.264 + AAC）。选择 360p：任务 `completed`，输出 **14,715,748 字节**；ffprobe：H.264 640×360 + AAC，duration **212.31 s**，实际写入下载目录。公开 API 当时返回的最高档为 480p（未登录），未声称 1080p 可用 |
+| 真实 YouTube `https://www.youtube.com/watch?v=jNQXAC9IVRw`（2026-12-18，本环境） | YouTube 返回“Sign in to confirm you're not a bot”。扩展候选 **0**、任务 **0**，弹窗展示“YouTube 要求当前浏览器先完成‘确认不是机器人’验证；扩展不会绕过该限制…”。这是诚实边界证据，**不是** YouTube 成功下载证据 |
 
-真实网络全流程只有 HLS 完成了一次完整下载；DASH 的真实网络只做了清单读取（完整合并由本地 DASH 夹具验证）。
+真实网络全流程：通用路径完成一次真实 HLS 完整下载；Bilibili 适配完成一次真实公开投稿 360p 完整 DASH 音视频下载与合并；真实 YouTube 在本环境被机器人验证拦截，仅验证了拒绝路径（标准 HLS/无签名直连成功路径由合成 E2E 验证，见 §3.10）。
 
 ## 6. 未覆盖 / 未证明的事项
 
 - 未做真实 Chrome Web Store 上传审核；未在 macOS 验证；Windows 已补做 Chrome for Testing 159 的已安装扩展冒烟（§3.4），但未在正式版 Chrome 158 用户主配置完成手动安装流程；
-- 未测试真实 Bilibili、YouTube 或 X 登录态/受保护内容；Bilibili/YouTube 当前没有站点适配，明确不支持；X 的修复由本地合成 x.com 源 E2E 验收，真实日常 Chrome 仍需用户实际反馈确认；
+- 未测试 Bilibili/YouTube/X 登录态或受保护内容；Bilibili 公开普通投稿已做真实公网 360p 完整下载（§5），但番剧/付费/地区限制未验证；YouTube 公网在本环境仅验证了机器人验证拒绝；标准 HLS/无签名直连成功路径由合成 E2E 验证，尚无真实 YouTube 成功下载证据；X 的修复由本地合成 x.com 源 E2E 验收，真实日常 Chrome 仍需用户实际反馈确认；
 - 新加的 DASH 响应体超时没有自动化回归测试；下载看门狗只在 Windows CFT 全新配置的实测中触发过，Linux 自动化套件无法稳定复现该环境现象；
-- 未测试 YouTube、DRM、直播、多 Period DASH 的完整失败端到端（代码有显式拒绝/提示，但缺少真实用户路径的 E2E）；
+- YouTube 的 HLS/自适应/渐进式三条成功路径与 SABR/仅签名/机器人拒绝路径均有合成 E2E，但 DRM、直播、多 Period DASH 的完整失败端到端仍缺少真实用户路径的 E2E；
 - HLS fMP4 读取器由 MediaBunny 提供，但自动化夹具只覆盖 TS 分片与 AES-128 TS；DASH SegmentList/SegmentBase 只有解析路径支持，尚无各自完整下载的端到端验收；
 - 未实测超大文件导致的内存上限与崩溃恢复；已知整个成片驻留内存；
 - Service Worker 重启恢复已覆盖“引擎已完成、Blob 存在但 Chrome 尚未接受下载”的故障注入（§3.5）；尚未对“引擎转换进行中 SW 重启”“Chrome 写入期间取消”“Blob TTL 恰逢长保存/恢复”和孤立 Blob 释放做同样强度的故障注入，它们目前由代码审查与现有取消/重试用例支撑；
