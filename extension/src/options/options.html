@@ -106,9 +106,9 @@
         <section class="card" aria-labelledby="boundary-title">
           <p class="kicker">诚实边界</p><h2 id="boundary-title">能做什么，不做什么</h2>
           <ul class="boundary-list">
-            <li><strong class="ok">支持</strong><span>直链 MP4 / WebM / MOV / M4A 等公开文件；常见 HLS 点播（MPEG-TS 或 fMP4，包含标准 AES-128 加密）；单 Period 的点播 DASH（H.264 / AAC 等 MP4 可封装的编码）。</span></li>
-            <li><strong class="no">不绕过</strong><span>DRM / Widevine / FairPlay 等版权保护、付费墙或登录限制；YouTube 等使用专有签名或反爬机制的服务也不在支持范围内。</span></li>
-            <li><strong class="warn">限制</strong><span>直播流、多 Period DASH、仅以 blob: 且没有可读清单的视频无法保存；部分站点要求页面上下文、Referer、登录态或签名，链接会过期或读取失败。HLS/DASH 合并需要占用本机内存，超长视频请先用小片段验证。</span></li>
+            <li><strong class="ok">支持</strong><span>直链 MP4 / WebM / MOV / M4A 等公开文件；常见 HLS 点播（MPEG-TS 或 fMP4，包含标准 AES-128 加密）；单 Period 的点播 DASH（H.264 / AAC 等 MP4 可封装的编码）；Bilibili 公开普通投稿（读取当前会话公开的 DASH 画质并本机合并）；YouTube 在当前页面已给出标准 HLS 或无签名直连地址时也走同一本机合并链路。</span></li>
+            <li><strong class="no">不绕过</strong><span>DRM / Widevine / FairPlay 等版权保护、付费墙、登录或地区限制；不破解 YouTube 等站点的专有签名、不生成假 PO Token、不绕过机器人验证。YouTube 只有 SABR 分片或签名地址、Bilibili 番剧/付费内容都不会生成假候选或任务。</span></li>
+            <li><strong class="warn">限制</strong><span>直播流、多 Period DASH、仅以 blob: 且没有可读清单的视频无法保存；YouTube 现代网页常见 SABR-only，此时会明确提示并拒绝；Bilibili 适配依赖公开接口，接口或权限变化可能失败。HLS/DASH 合并需要占用本机内存，超长视频请先用小片段验证。</span></li>
           </ul>
         </section>
 
@@ -119,6 +119,7 @@
             <li><code>downloads</code><span>把完成的文件写入你的下载目录</span></li>
             <li><code>offscreen</code><span>在后台完成 HLS/DASH 的分片合并</span></li>
             <li><code>storage</code><span>只在本机保存设置、临时检测结果和下载记录</span></li>
+            <li><code>declarativeNetRequestWithHostAccess</code><span>仅为扩展自己发往 B 站 CDN 的请求添加会话级 Referer，不修改页面流量</span></li>
           </ul>
           <div class="data-actions"><button id="clear-history" class="btn btn-secondary" type="button">清除已完成/失败记录</button><span id="data-status" class="hint inline-status" role="status" aria-live="polite"></span></div>
           <p class="hint">只清除扩展内的历史记录，不会删除已经下载到磁盘的文件。</p>

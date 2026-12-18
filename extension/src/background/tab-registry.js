@@ -1,6 +1,7 @@
 import { MAX_TAB_NETWORK_CANDIDATES, MEDIA_KIND, STORAGE_KEYS } from '../shared/constants.js';
-import { classifyMediaUrl, hostnameOf, normalizeHttpUrl } from '../shared/media.js';
+import { classifyMediaUrl, hostnameOf, isFilteredMediaHost, normalizeHttpUrl } from '../shared/media.js';
 import { extensionFromUrl, parseContentDisposition, sanitizeFilename } from '../shared/naming.js';
+import { detectProvider, installBilibiliRefererRules, resolveProviderPage } from './providers.js';
 
 const tabs = new Map();
 const loading = new Map();
@@ -8,6 +9,8 @@ const persistTimers = new Map();
 const changeTimers = new Map();
 const sniffPending = new Map();
 const hlsProbes = new Map();
+const providerCache = new Map();
+const providerPlans = new Map();
 let changeHandler = null;
 
 function now() { return Date.now(); }
@@ -29,6 +32,75 @@ function sanitizeState(raw) {
     pageUrl: normalizeHttpUrl(raw.pageUrl) || '',
     updatedAt: Number(raw.updatedAt) || now(),
   };
+}
+
+function providerPlanKey(tabId, url) { return `${tabId}:${url}`; }
+
+async function resolveProviderForTab(tabId, pageUrl, { force = false } = {}) {
+  const normalized = normalizeHttpUrl(pageUrl);
+  if (!normalized) return null;
+  const key = normalizePageKey(normalized);
+  const provider = detectProvider(normalized);
+  if (!provider) { if (providerCache.get(tabId)?.key === key) providerCache.delete(tabId); return null; }
+  const cached = providerCache.get(tabId);
+  if (!force && cached?.key === key) {
+    if (cached.promise) return cached.promise;
+    const ttl = cached.result?.ok ? 20_000 : 5_000;
+    if (cached.result && now() - cached.at < ttl) return cached.result;
+  }
+  const promise = (async () => {
+    const result = await resolveProviderPage(normalized);
+    if (result?.ok && result.plan && result.provider === 'bilibili') {
+      try { await installBilibiliRefererRules(result.plan); } catch { /* conversion will surface a real HTTP error */ }
+    }
+    const entry = { key, at: now(), promise: null, result };
+    if (providerCache.get(tabId)?.key === key) providerCache.set(tabId, entry);
+    if (result?.ok && result.plan && result.candidate?.url) {
+      providerPlans.set(providerPlanKey(tabId, result.candidate.url), { at: now(), result });
+    }
+    return result;
+  })();
+  providerCache.set(tabId, { key, at: now(), promise, result: null });
+  try { return await promise; } catch { return { ok: false, code: 'SITE_RESOLVE_FAILED', message: '读取站点播放信息失败。' }; }
+}
+
+export async function getProviderPlan(tabId, url, { provider = null } = {}) {
+  const safeUrl = normalizeHttpUrl(url);
+  if (!safeUrl) return { ok: false, code: 'INVALID_URL', message: '视频链接无效。' };
+  const key = providerPlanKey(tabId, safeUrl);
+  const cached = providerPlans.get(key);
+  if (cached && now() - cached.at < 60_000 && cached.result?.ok && cached.result.plan) return cached.result;
+  const detected = provider || detectProvider(safeUrl);
+  if (!detected) return { ok: false, code: 'SITE_NOT_SUPPORTED', message: '此视频没有可解析的站点播放计划。' };
+  if (Number.isInteger(Number(tabId))) {
+    const viaTab = await resolveProviderForTab(Number(tabId), safeUrl, { force: !cached });
+    if (viaTab?.ok && viaTab.plan) return viaTab;
+    if (viaTab && !viaTab.ok && !viaTab.notApplicable) return viaTab;
+  }
+  // Tab may already be closed or its cache may have expired; the canonical
+  // page URL is enough to resolve fresh playable URLs for a retry.
+  const fresh = await resolveProviderPage(safeUrl);
+  if (fresh?.ok && fresh.plan) {
+    if (fresh.provider === 'bilibili') { try { await installBilibiliRefererRules(fresh.plan); } catch { /* noop */ } }
+    providerPlans.set(key, { at: now(), result: fresh });
+    return fresh;
+  }
+  return fresh;
+}
+
+export function getProviderNotice(tabId, pageUrl) {
+  const normalized = normalizeHttpUrl(pageUrl);
+  if (!normalized) return '';
+  const cached = providerCache.get(tabId);
+  if (!cached || cached.key !== normalizePageKey(normalized)) return '';
+  if (cached.result && !cached.result.ok && !cached.result.notApplicable) return String(cached.result.message || '').slice(0, 260);
+  return '';
+}
+
+export function invalidateProvider(tabId) {
+  providerCache.delete(tabId);
+  const prefix = `${tabId}:`;
+  for (const key of providerPlans.keys()) if (key.startsWith(prefix)) providerPlans.delete(key);
 }
 
 async function loadTab(tabId) {
@@ -216,7 +288,7 @@ export async function setDomSnapshot(tabId, frameId, payload) {
   const media = [];
   const seen = new Set();
   for (const item of Array.isArray(payload?.media) ? payload.media.slice(0, 24) : []) {
-    const url = normalizeHttpUrl(item?.url); if (!url || seen.has(url)) continue; seen.add(url);
+    const url = normalizeHttpUrl(item?.url); if (!url || seen.has(url) || isFilteredMediaHost(url)) continue; seen.add(url);
     const mimeType = String(item.mimeType || '').slice(0, 120);
     media.push({
       url, kind: classifyMediaUrl(url, { resourceType: 'dom', contentType: mimeType }) || MEDIA_KIND.DIRECT,
@@ -270,7 +342,7 @@ export async function getInspectResult(tabId, url) {
   return state.inspect[normalized] || null;
 }
 
-export async function getMergedCandidates(tabId, tabInfo = {}) {
+export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider = false } = {}) {
   if (tabInfo.url) await syncTabUrl(tabId, tabInfo.url);
   const state = await loadTab(tabId);
   const dismissed = new Set(state.dismissed);
@@ -291,6 +363,8 @@ export async function getMergedCandidates(tabId, tabInfo = {}) {
     ...item, frameId: Number(frameKey) || 0,
     pageUrl: normalizeHttpUrl(frame.pageUrl) || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '',
   })));
+  const providerPageUrl = normalizeHttpUrl(tabInfo.url) || state.pageUrl || '';
+  const site = await resolveProviderForTab(tabId, providerPageUrl, { force: forceProvider });
   let opaqueIndex = 0;
   const map = new Map();
   for (const [frameKey, frame] of frames) {
@@ -335,6 +409,20 @@ export async function getMergedCandidates(tabId, tabInfo = {}) {
       pageUrl: context?.pageUrl || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '', inspect: state.inspect[network.url] || null,
     });
   }
+  if (site?.ok && site.candidate) {
+    const providerUrl = normalizeHttpUrl(site.candidate.url);
+    if (providerUrl && !dismissed.has(providerUrl)) {
+      const primaryOpaque = opaqueContexts.find((item) => item.playing) || opaqueContexts[0] || null;
+      const existing = map.get(providerUrl) || {};
+      map.set(providerUrl, {
+        ...existing, ...site.candidate, url: providerUrl, source: 'site', provider: site.candidate.provider || site.provider || null,
+        contextId: primaryOpaque?.id || existing.contextId || null,
+        pageUrl: providerPageUrl || site.candidate.pageUrl || providerUrl,
+        isCurrent: existing.isCurrent === true || primaryOpaque?.playing === true,
+        inspect: state.inspect[providerUrl] || existing.inspect || null,
+      });
+    }
+  }
   const candidates = [...map.values()].filter((candidate) => !(candidate.kind === MEDIA_KIND.HLS && childUrls.has(candidate.url)));
   const rank = (candidate) => candidate.isCurrent ? 0
     : candidate.source === 'dom+network' ? 1
@@ -352,6 +440,7 @@ export async function getOpaqueCount(tabId) {
 
 export async function handleTabRemoved(tabId) {
   tabs.delete(tabId); loading.delete(tabId);
+  invalidateProvider(tabId);
   for (const map of [persistTimers, changeTimers]) { if (map.has(tabId)) { clearTimeout(map.get(tabId)); map.delete(tabId); } }
   try { await chrome.storage.session.remove(storageKey(tabId)); } catch { /* noop */ }
 }

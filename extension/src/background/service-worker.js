@@ -14,7 +14,7 @@ import {
 } from './engine-bridge.js';
 import {
   dismissCandidate, getInspectResult, getMergedCandidates, getOpaqueCount, handleTabRemoved,
-  registerWebRequestListeners, setDomSnapshot, setInspectResult, setRegistryChangeHandler,
+  getProviderNotice, getProviderPlan, invalidateProvider, registerWebRequestListeners, setDomSnapshot, setInspectResult, setRegistryChangeHandler,
 } from './tab-registry.js';
 import {
   addJob, clearFinishedJobs, flushJobStore, getJob, getJobsInternal, initJobStore, listPublicJobs, newJobId, publicJob,
@@ -155,10 +155,11 @@ async function getStateForTab(tabId) {
   if (!normalizeHttpUrl(tab.url)) return { ok: true, supported: false, page, candidates: [], settings };
   const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' });
   const opaqueCount = await getOpaqueCount(tabId);
-  return { ok: true, supported: true, page, candidates, opaqueCount, settings };
+  return { ok: true, supported: true, page, candidates, opaqueCount, notice: getProviderNotice(tabId, tab.url), settings };
 }
 
 async function rescanTab(tabId) {
+  invalidateProvider(tabId);
   try { await chrome.tabs.sendMessage(tabId, { type: 'content.rescan' }); } catch { /* page may be restricted */ }
   await delay(160);
 }
@@ -177,8 +178,19 @@ async function inspectMedia(tabId, url) {
   keepEngineAlive(); inspectingCount += 1;
   let result;
   try {
-    const response = await engineInspect(safeUrl, candidate.kind);
-    result = { ok: true, kind: response.kind || candidate.kind, variants: Array.isArray(response.variants) ? response.variants : [], duration: response.duration ?? null };
+    let plan = null;
+    if (candidate.kind === MEDIA_KIND.DASH && candidate.provider) {
+      const resolved = await getProviderPlan(tabId, candidate.url, { provider: candidate.provider });
+      if (!resolved?.ok || !resolved.plan) {
+        result = { ok: false, error: { code: resolved?.code || 'SITE_RESOLVE_FAILED', message: resolved?.message || '无法读取站点播放信息。' } };
+      } else {
+        plan = resolved.plan;
+      }
+    }
+    if (!result) {
+      const response = await engineInspect(safeUrl, candidate.kind, plan);
+      result = { ok: true, kind: response.kind || candidate.kind, variants: Array.isArray(response.variants) ? response.variants : [], duration: response.duration ?? null };
+    }
   } catch (error) {
     result = { ok: false, error: { code: error?.code || 'INSPECT_FAILED', message: publicErrorMessage(error, '无法读取可用画质。') } };
   } finally { inspectingCount -= 1; }
@@ -231,7 +243,7 @@ function createJobFromParams(params) {
     ext, mimeType: params.kind === MEDIA_KIND.DIRECT ? (params.mimeType || null) : 'video/mp4',
     source: {
       url: params.url, variantId: params.variantId || null, variantLabel: params.variantLabel || null,
-      pageUrl: params.pageUrl || null,
+      pageUrl: params.pageUrl || null, provider: params.provider || null,
     },
     siteHost: domain, tabId: Number.isInteger(params.tabId) ? params.tabId : null,
     preference, askWhereToSave: settings.askWhereToSave === true, template: settings.filenameTemplate, folder: settings.downloadFolder, downloadId: null, blobUrl: null,
@@ -278,6 +290,7 @@ async function startDownloadFromCandidate(tabId, url, variantId) {
   const job = await enqueueJob({
     tabId, kind: candidate.kind, url: candidate.url, title: candidate.title || tab.title || '视频',
     pageUrl: candidate.pageUrl || tab.url, mimeType: candidate.mimeType, fileName: candidate.fileName, size: candidate.size,
+    provider: candidate.provider || null,
     variantId: variant?.id || null, variantLabel: variant ? makeVariantLabel(variant) : null,
     qualityShort: variant ? qualityShort(variant, settings.preferredQuality) : undefined,
     preference: settings.preferredQuality, settings,
@@ -344,17 +357,30 @@ async function startStreamJob(job) {
   keepEngineAlive();
   updateJob(job.id, { status: 'preparing', progress: 0.01, error: null }); emitJobsSoon();
   try {
+    let plan = null;
+    if (job.kind === MEDIA_KIND.DASH && job.source.provider) {
+      const resolved = await getProviderPlan(job.tabId, job.source.url, { provider: job.source.provider });
+      const current = getJob(job.id);
+      if (!current || TERMINAL_STATUSES.includes(current.status)) return;
+      if (!resolved?.ok || !resolved.plan) {
+        await failJob(job.id, { code: resolved?.code || 'SITE_RESOLVE_FAILED', message: resolved?.message || '无法读取站点播放信息，请稍后重试。' });
+        return;
+      }
+      plan = resolved.plan;
+    }
     const settings = await getSettings();
     if (Number(settings.maxStreamMegabytes) > 0) {
       // Manifest-only planning: refuse an oversized HLS/DASH job before any
       // media init or segment bytes are fetched. The explicit height comes from
       // the label the user actually selected; auto mode uses the preference.
       const heightMatch = /\b(\d{3,4})p\b/.exec(String(job.source.variantLabel || ''));
-      const verdict = await engineBudgetCheck({
+      const budgetRequest = {
         url: job.source.url, kind: job.kind, preference: job.preference || 'best',
         targetHeight: job.source.variantId && heightMatch ? Number(heightMatch[1]) : null,
         maxMegabytes: settings.maxStreamMegabytes,
-      });
+      };
+      if (plan) budgetRequest.plan = plan;
+      const verdict = await engineBudgetCheck(budgetRequest);
       const current = getJob(job.id);
       if (!current || TERMINAL_STATUSES.includes(current.status)) return;
       if (!verdict.allowed) {
@@ -362,10 +388,12 @@ async function startStreamJob(job) {
         return;
       }
     }
-    await engineStart({
+    const engineJob = {
       id: job.id, kind: job.kind, url: job.source.url, variantId: job.source.variantId || null,
       preference: job.preference || 'best', title: job.title,
-    });
+    };
+    if (plan) engineJob.plan = plan;
+    await engineStart(engineJob);
     const current = getJob(job.id);
     if (!current || TERMINAL_STATUSES.includes(current.status)) { await engineCancel(job.id); return; }
     updateJob(job.id, { engineAccepted: true });
@@ -538,6 +566,7 @@ async function retryDownloadJob(jobId) {
   const q = match ? `${match[1]}p` : old.preference === 'smallest' ? 'small' : 'best';
   const job = await enqueueJob({
     tabId: old.tabId, kind: old.kind, url: old.source.url, title: old.title, pageUrl: old.source.pageUrl,
+    provider: old.source.provider || null,
     mimeType: old.mimeType, ext: old.ext, variantId: old.source.variantId, variantLabel: old.source.variantLabel,
     qualityShort: q, preference: old.preference, settings,
   });
@@ -583,6 +612,7 @@ async function handleQuickDownload(tab, frameId, media) {
   const job = await enqueueJob({
     tabId: tab.id, kind: chosen.kind, url: chosen.url, title: chosen.title || tab.title || media?.title || '视频',
     pageUrl: chosen.pageUrl || tab.url, mimeType: chosen.mimeType, fileName: chosen.fileName, size: chosen.size,
+    provider: chosen.provider || null,
     preference: settings.preferredQuality, settings,
   });
   return { ok: true, job };

@@ -23,6 +23,7 @@ function sanitizeStoredJob(raw) {
       url: String(raw.source.url), variantId: raw.source.variantId ? String(raw.source.variantId) : null,
       variantLabel: raw.source.variantLabel ? String(raw.source.variantLabel) : null,
       pageUrl: raw.source.pageUrl ? String(raw.source.pageUrl) : null,
+      provider: raw.source.provider ? String(raw.source.provider).slice(0, 24) : null,
     },
     siteHost: String(raw.siteHost || ''), tabId: Number.isInteger(raw.tabId) ? raw.tabId : null,
     downloadId: Number.isInteger(raw.downloadId) ? raw.downloadId : null,

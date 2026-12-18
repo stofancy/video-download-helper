@@ -28,6 +28,14 @@ export function getPathExtension(value) {
   } catch { return ''; }
 }
 
+// googlevideo URLs are deliberately not treated as generic direct files:
+// YouTube web uses proprietary SABR/range protocols behind them. A real
+// provider plan (when standard HLS/direct URLs are explicitly exposed) does
+// not pass through this generic classifier.
+export function isFilteredMediaHost(value) {
+  try { return /(^|\.)googlevideo\.com$/i.test(new URL(value).hostname); } catch { return false; }
+}
+
 /**
  * Classify a media URL as direct / HLS / DASH. Segments and DRM license
  * endpoints deliberately return null. `resourceType` uses webRequest names
@@ -37,7 +45,7 @@ export function classifyMediaUrl(value, { resourceType = '', contentType = '' } 
   let url;
   try { url = new URL(value); } catch { return null; }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-  if (/(^|\.)googlevideo\.com$/i.test(url.hostname)) return null;
+  if (isFilteredMediaHost(url.href)) return null;
   const ext = getPathExtension(url.href);
   const mime = String(contentType || '').toLowerCase().split(';')[0].trim();
   if (HLS_MIME_TYPES.includes(mime) || ext === 'm3u8') return MEDIA_KIND.HLS;
