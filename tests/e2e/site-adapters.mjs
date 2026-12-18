@@ -349,12 +349,16 @@ test('Bilibili：公共 playurl DASH 解析、Referer 会话规则、镜像回�
   await waitFor(async () => (await app.sw.evaluate(() => chrome.declarativeNetRequest.getSessionRules())).length === 0, { timeout: 5000, label: '任务结束后清理 Referer 会话规则' });
   await refererProbe.close();
   await popup.close();
-  // The opaque blob video is mapped to the provider candidate; its in-video
-  // save button must expose detected variants and default to the highest one.
+  // The opaque blob video is mapped to the provider candidate. Hover shows a
+  // placeholder without probing; focusing the quality control loads the
+  // variants, with the saved best preference selecting 480p.
   const videoBox = await page.locator('video').boundingBox();
   await page.mouse.move(Math.round(videoBox.x + videoBox.width / 2), Math.round(videoBox.y + videoBox.height / 2));
   await waitFor(async () => await page.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === true), { timeout: 10_000, label: 'Bilibili 悬浮保存按钮显现' });
   await waitFor(async () => await page.locator('.vdh-quality').isVisible(), { timeout: 10_000, label: 'Bilibili 浮窗清晰度下拉显现' });
+  assert.deepEqual(await page.locator('.vdh-quality option').allTextContents(), ['最高']);
+  await page.locator('.vdh-quality').focus();
+  await waitFor(async () => (await page.locator('.vdh-quality option').count()) === 2, { timeout: 12_000, label: '聚焦后 Bilibili 清晰度选项加载' });
   assert.deepEqual(await page.locator('.vdh-quality option').allTextContents(), ['480p', '360p']);
   assert.equal(await page.locator('.vdh-quality').inputValue(), 'dash:bili:32:852x480:avc');
   assert.equal(await page.locator('.vdh-quality').evaluate((select) => select.selectedOptions?.[0]?.textContent || ''), '480p');

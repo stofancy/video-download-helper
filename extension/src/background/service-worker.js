@@ -629,8 +629,8 @@ function overlayCodecLabel(variant) {
 }
 
 // The overlay selector is intentionally compact: one option per detected
-// variant, highest resolution/bitrate first. The content script selects the
-// first option, which is the highest detected quality.
+// variant, highest resolution/bitrate first. Duplicate labels gain codec and
+// bitrate before falling back to an ordinal suffix.
 function overlayVariantOptions(variants = []) {
   const sorted = sortVariants((variants || []).filter((variant) => variant && !variant.live && !variant.disabled));
   const baseLabels = sorted.map(overlayBaseLabel);
@@ -640,8 +640,12 @@ function overlayVariantOptions(variants = []) {
   return sorted.map((variant, index) => {
     let label = baseLabels[index];
     if (labelCounts.get(label) > 1) {
+      const extras = [];
       const codec = overlayCodecLabel(variant);
-      if (codec) label = `${label} · ${codec}`;
+      if (codec) extras.push(codec);
+      const bandwidth = Number(variant.bandwidth ?? variant.bitrate) || 0;
+      if (bandwidth > 0) extras.push(`${Math.round(bandwidth / 1000)} kbps`);
+      if (extras.length) label = `${label} · ${extras.join(' · ')}`;
     }
     const occurrence = (seen.get(label) || 0) + 1; seen.set(label, occurrence);
     if (occurrence > 1) label = `${label} #${occurrence}`;
@@ -714,6 +718,10 @@ async function handleQuickDownload(tab, frameId, media) {
   if (variantId) {
     if (chosen.kind === MEDIA_KIND.DIRECT) return { ok: false, error: { code: 'NOT_STREAM', message: '直链视频没有可选清晰度。' } };
     if (!isValidVariantId(chosen.kind, variantId)) return { ok: false, error: { code: 'INVALID_VARIANT', message: '所选清晰度无效，请重新打开视频后再试。' } };
+    const loadedMediaKey = typeof media?.mediaKey === 'string' ? media.mediaKey : '';
+    if (!loadedMediaKey || loadedMediaKey !== chosen.url) {
+      return { ok: false, error: { code: 'VARIANT_GONE', message: '视频映射已变化，请重新打开清晰度列表后再保存。' } };
+    }
     let inspect = chosen.inspect?.ok ? chosen.inspect : null;
     if (!inspect) { const cached = await getInspectResult(tab.id, chosen.url); if (cached?.ok) inspect = cached; }
     variant = (inspect?.variants || []).find((item) => item.id === variantId) || null;
@@ -725,8 +733,10 @@ async function handleQuickDownload(tab, frameId, media) {
     pageUrl: chosen.pageUrl || tab.url, mimeType: chosen.mimeType, fileName: chosen.fileName, size: chosen.size,
     provider: chosen.provider || null,
     variantId: variant?.id || null, variantLabel: variant ? makeVariantLabel(variant) : null,
-    qualityShort: variant ? qualityShort(variant, 'best') : undefined,
-    preference: 'best', settings,
+    qualityShort: variant ? qualityShort(variant, settings.preferredQuality) : undefined,
+    // An untouched overlay placeholder follows the configured popup preference;
+    // an explicit variantId still selects exactly what the user picked.
+    preference: settings.preferredQuality || 'best', settings,
   });
   return { ok: true, job };
 }

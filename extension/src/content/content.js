@@ -9,6 +9,7 @@
   const records = new Map();
   let nextVideoId = 1;
   let showOverlay = true;
+  let overlayPreference = 'best';
   let lastSnapshot = '';
   let positionFrame = 0;
   let pointerFrame = 0;
@@ -63,6 +64,7 @@
 
   function applySettings(raw) {
     showOverlay = raw?.showOverlay !== false;
+    overlayPreference = raw?.preferredQuality === 'smallest' ? 'smallest' : 'best';
     for (const record of records.values()) {
       if (!showOverlay) { record.host.classList.remove('visible'); record.host.style.display = 'none'; }
       else updatePosition(record);
@@ -114,7 +116,7 @@
       id: globalThis.crypto?.randomUUID ? crypto.randomUUID() : `vdh-video-${Date.now().toString(36)}-${nextVideoId++}`,
       canSave: null, stream: null, checkBusy: false, checkRequest: 0, retryCheckAt: 0, retryTimer: null,
       mediaKey: '', variants: [], variantsKey: '', variantsLoading: false, variantsRetryAt: 0, variantsRetryTimer: null, variantRequest: 0,
-      selectedVariantId: null,
+      selectedVariantId: null, variantsWanted: false,
     };
     button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); quickDownload(record); });
     button.addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -128,13 +130,13 @@
       record.selectedVariantId = qualitySelect.value || null;
     });
     for (const node of [qualitySelect, qualityWrap]) {
-      node.addEventListener('pointerdown', (event) => event.stopPropagation());
+      node.addEventListener('pointerdown', (event) => { event.stopPropagation(); requestOverlayVariants(record); });
       node.addEventListener('mousedown', (event) => event.stopPropagation());
       node.addEventListener('click', (event) => event.stopPropagation());
       node.addEventListener('touchstart', (event) => event.stopPropagation(), { passive: true });
-      node.addEventListener('mouseenter', () => show(record));
+      node.addEventListener('mouseenter', () => { show(record); requestOverlayVariants(record); });
       node.addEventListener('mouseleave', () => scheduleHide(record));
-      node.addEventListener('focus', () => show(record));
+      node.addEventListener('focus', () => { show(record); requestOverlayVariants(record); });
       node.addEventListener('blur', () => scheduleHide(record));
     }
     video.addEventListener('mouseenter', () => show(record), { passive: true });
@@ -154,7 +156,7 @@
     record.checkRequest += 1;
     record.canSave = null; record.stream = null; record.checkBusy = false; record.retryCheckAt = 0; record.mediaKey = '';
     record.variants = []; record.variantsKey = ''; record.variantsLoading = false; record.variantsRetryAt = 0; record.variantRequest += 1;
-    record.selectedVariantId = null;
+    record.selectedVariantId = null; record.variantsWanted = false;
     renderQuality(record);
     clearTimeout(record.retryTimer); record.retryTimer = null;
     clearTimeout(record.variantsRetryTimer); record.variantsRetryTimer = null;
@@ -163,10 +165,20 @@
   function renderQuality(record) {
     const { qualityWrap, qualitySelect, variants } = record;
     if (!variants.length) {
-      qualityWrap.hidden = true;
-      if (qualitySelect.options.length) qualitySelect.replaceChildren();
-      qualitySelect.value = '';
+      qualitySelect.replaceChildren();
       record.selectedVariantId = null;
+      // A confirmed stream shows a lightweight placeholder. Variants are only
+      // requested after the user actually moves to / focuses / presses the
+      // quality control (see requestOverlayVariants), not on passive video hover.
+      if (record.canSave === true && record.stream === true && record.mediaKey) {
+        const option = document.createElement('option');
+        option.value = ''; option.textContent = overlayPreference === 'smallest' ? '最小' : '最高';
+        qualitySelect.append(option); qualitySelect.value = '';
+        qualityWrap.hidden = false;
+      } else {
+        qualityWrap.hidden = true;
+        qualitySelect.value = '';
+      }
       return;
     }
     const fragment = document.createDocumentFragment();
@@ -177,14 +189,17 @@
     }
     qualitySelect.replaceChildren(fragment);
     const keep = record.selectedVariantId && variants.some((variant) => String(variant.id) === String(record.selectedVariantId));
-    const selected = keep ? String(record.selectedVariantId) : String(variants[0].id);
+    // Without an explicit choice, respect the user's configured popup preference
+    // (best = first/highest, smallest = last/lowest in server-sorted order).
+    const preferred = overlayPreference === 'smallest' ? variants[variants.length - 1] : variants[0];
+    const selected = keep ? String(record.selectedVariantId) : String(preferred.id);
     qualitySelect.value = selected; record.selectedVariantId = selected;
     qualityWrap.hidden = false;
   }
 
   function clearOverlayVariants(record) {
     if (record.variantsRetryTimer) { clearTimeout(record.variantsRetryTimer); record.variantsRetryTimer = null; }
-    record.variants = []; record.variantsKey = ''; record.variantsRetryAt = 0;
+    record.variants = []; record.variantsKey = ''; record.variantsRetryAt = 0; record.variantsWanted = false;
     renderQuality(record);
   }
 
@@ -193,7 +208,7 @@
     const wait = Math.max(50, record.variantsRetryAt - Date.now());
     record.variantsRetryTimer = root.setTimeout(() => {
       record.variantsRetryTimer = null;
-      if (!showOverlay || !record.visible || record.canSave !== true || record.stream !== true || record.mediaKey !== key) return;
+      if (!showOverlay || !record.visible || !record.variantsWanted || record.canSave !== true || record.stream !== true || record.mediaKey !== key) return;
       loadOverlayVariants(record, key);
     }, wait);
   }
@@ -202,7 +217,7 @@
     const key = String(mediaKey || '');
     if (!key || record.canSave !== true || record.stream !== true || record.mediaKey !== key || record.variantsLoading || record.variantsKey === key) return;
     if (Date.now() < record.variantsRetryAt) {
-      if (record.visible) scheduleVariantsRetry(record, key);
+      if (record.visible && record.variantsWanted) scheduleVariantsRetry(record, key);
       return;
     }
     record.variantsLoading = true; const requestId = ++record.variantRequest;
@@ -215,7 +230,10 @@
       if (requestId !== record.variantRequest || record.mediaKey !== key) return;
       if (response?.ok === true && response.stream === true && Array.isArray(response.variants) && response.variants.length) {
         if (record.variantsRetryTimer) { clearTimeout(record.variantsRetryTimer); record.variantsRetryTimer = null; }
-        record.variantsKey = key; record.variantsRetryAt = 0;
+        const responseKey = typeof response.mediaKey === 'string' && response.mediaKey ? response.mediaKey : key;
+        // Bind the rendered options to the stream identity reported for this
+        // probe; a later mapping change makes quickDownload's mediaKey check fail.
+        record.mediaKey = responseKey; record.variantsKey = responseKey; record.variantsRetryAt = 0;
         record.variants = response.variants.slice(0, 24).map((variant) => ({ id: String(variant.id), label: String(variant.label || '清晰度') }));
       } else {
         // Transient failures are not a fact about this player: only a successful
@@ -233,10 +251,15 @@
         record.variantsLoading = false;
         if (failed && record.mediaKey === key) {
           record.variantsRetryAt = Date.now() + RETRY_MS;
-          if (record.visible) scheduleVariantsRetry(record, key);
+          if (record.visible && record.variantsWanted) scheduleVariantsRetry(record, key);
         }
       }
     }
+  }
+
+  function requestOverlayVariants(record) {
+    record.variantsWanted = true;
+    if (record.canSave === true && record.stream === true && record.mediaKey) loadOverlayVariants(record, record.mediaKey);
   }
 
   function overlayMarkup() {
@@ -295,7 +318,6 @@
       return;
     }
     if (!hasHttpSource) reveal(record);
-    if (record.stream === true && record.mediaKey) loadOverlayVariants(record, record.mediaKey);
   }
 
   async function verifySaveable(record) {
@@ -325,10 +347,9 @@
     };
     if (saveable) {
       if (stream && mediaKey) {
-        // Do not block the button on manifest inspection: reveal immediately,
-        // then fill the clarity selector in the background with the highest
-        // detected variant selected by default.
-        loadOverlayVariants(record, mediaKey);
+        // Show the button and placeholder immediately; probing is deferred
+        // until the quality control is actually focused/pressed/entered.
+        renderQuality(record);
       } else if (record.variants.length || record.variantsKey) {
         clearOverlayVariants(record);
       }
@@ -352,7 +373,7 @@
       const active = record.shadow.activeElement;
       if (record.button.matches(':hover') || record.qualitySelect.matches(':hover')
         || active === record.button || active === record.qualitySelect || record.button.disabled) return;
-      record.visible = false;
+      record.visible = false; record.variantsWanted = false;
       record.host.classList.remove('visible');
     }, 280);
   }
@@ -415,7 +436,7 @@
         type: 'content.quickDownload',
         media: {
           urls, contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'),
-          title: getVideoTitle(record.video, metadata()), variantId: record.selectedVariantId || null,
+          title: getVideoTitle(record.video, metadata()), variantId: record.selectedVariantId || null, mediaKey: record.mediaKey || null,
         },
       });
       if (!response?.ok) throw new Error(response?.error?.message || '无法开始下载，请点击工具栏图标重试');
