@@ -1,7 +1,7 @@
 import { MAX_TAB_NETWORK_CANDIDATES, MEDIA_KIND, STORAGE_KEYS } from '../shared/constants.js';
 import { classifyMediaUrl, hostnameOf, isFilteredMediaHost, normalizeHttpUrl } from '../shared/media.js';
 import { extensionFromUrl, parseContentDisposition, sanitizeFilename } from '../shared/naming.js';
-import { detectProvider, installBilibiliRefererRules, resolveProviderPage } from './providers.js';
+import { detectProvider, providerPageKey, resolveProviderPage } from './providers.js';
 
 const tabs = new Map();
 const loading = new Map();
@@ -39,7 +39,7 @@ function providerPlanKey(tabId, url) { return `${tabId}:${url}`; }
 async function resolveProviderForTab(tabId, pageUrl, { force = false } = {}) {
   const normalized = normalizeHttpUrl(pageUrl);
   if (!normalized) return null;
-  const key = normalizePageKey(normalized);
+  const key = providerPageKey(normalized) || normalizePageKey(normalized);
   const provider = detectProvider(normalized);
   if (!provider) { if (providerCache.get(tabId)?.key === key) providerCache.delete(tabId); return null; }
   const cached = providerCache.get(tabId);
@@ -50,9 +50,6 @@ async function resolveProviderForTab(tabId, pageUrl, { force = false } = {}) {
   }
   const promise = (async () => {
     const result = await resolveProviderPage(normalized);
-    if (result?.ok && result.plan && result.provider === 'bilibili') {
-      try { await installBilibiliRefererRules(result.plan); } catch { /* conversion will surface a real HTTP error */ }
-    }
     const entry = { key, at: now(), promise: null, result };
     if (providerCache.get(tabId)?.key === key) providerCache.set(tabId, entry);
     if (result?.ok && (result.plan || result.mediaUrl) && result.candidate?.url) {
@@ -72,7 +69,7 @@ export async function getProviderResolution(tabId, url, { provider = null } = {}
   if (cached && now() - cached.at < 60_000 && cached.result?.ok && (cached.result.plan || cached.result.mediaUrl)) return cached.result;
   const detected = provider || detectProvider(safeUrl);
   if (!detected) return { ok: false, code: 'SITE_NOT_SUPPORTED', message: '此视频没有可解析的站点播放计划。' };
-  if (Number.isInteger(Number(tabId))) {
+  if (Number.isInteger(tabId) && tabId > 0) {
     const viaTab = await resolveProviderForTab(Number(tabId), safeUrl, { force: !cached });
     if (viaTab?.ok && (viaTab.plan || viaTab.mediaUrl)) return viaTab;
     if (viaTab && !viaTab.ok && !viaTab.notApplicable) return viaTab;
@@ -81,7 +78,6 @@ export async function getProviderResolution(tabId, url, { provider = null } = {}
   // page URL is enough to resolve fresh playable URLs for a retry.
   const fresh = await resolveProviderPage(safeUrl);
   if (fresh?.ok && (fresh.plan || fresh.mediaUrl)) {
-    if (fresh.provider === 'bilibili') { try { await installBilibiliRefererRules(fresh.plan); } catch { /* noop */ } }
     providerPlans.set(key, { at: now(), result: fresh });
     return fresh;
   }
@@ -92,7 +88,7 @@ export function getProviderNotice(tabId, pageUrl) {
   const normalized = normalizeHttpUrl(pageUrl);
   if (!normalized) return '';
   const cached = providerCache.get(tabId);
-  if (!cached || cached.key !== normalizePageKey(normalized)) return '';
+  if (!cached || cached.key !== (providerPageKey(normalized) || normalizePageKey(normalized))) return '';
   if (cached.result && !cached.result.ok && !cached.result.notApplicable) return String(cached.result.message || '').slice(0, 260);
   return '';
 }
@@ -342,7 +338,7 @@ export async function getInspectResult(tabId, url) {
   return state.inspect[normalized] || null;
 }
 
-export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider = false } = {}) {
+export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider = false, resolveProvider = false } = {}) {
   if (tabInfo.url) await syncTabUrl(tabId, tabInfo.url);
   const state = await loadTab(tabId);
   const dismissed = new Set(state.dismissed);
@@ -364,7 +360,11 @@ export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider =
     pageUrl: normalizeHttpUrl(frame.pageUrl) || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '',
   })));
   const providerPageUrl = normalizeHttpUrl(tabInfo.url) || state.pageUrl || '';
-  const site = await resolveProviderForTab(tabId, providerPageUrl, { force: forceProvider });
+  // Provider adapters make active site API/page requests with the user's
+  // session. Only explicit user actions (opening the popup, hovering the
+  // overlay, clicking save) ask for that resolution; passive toolbar/content
+  // refreshes must not generate provider traffic.
+  const site = resolveProvider ? await resolveProviderForTab(tabId, providerPageUrl, { force: forceProvider }) : null;
   let opaqueIndex = 0;
   const map = new Map();
   for (const [frameKey, frame] of frames) {

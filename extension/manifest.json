@@ -3,7 +3,7 @@
   "name": "Video Download Helper",
   "short_name": "VDH",
   "version": "1.1.5",
-  "description": "在本机保存网页中可播放的视频：直链、HLS 与 DASH，含 Bilibili / YouTube 公开标准流适配。无服务器、不上传链接。",
+  "description": "在本机保存网页中可播放的视频：直链、HLS 与 DASH，含 Bilibili 公开投稿适配。无服务器、不上传链接。",
   "minimum_chrome_version": "116",
   "icons": {
     "16": "icons/icon16.png",
