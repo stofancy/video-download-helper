@@ -1,6 +1,6 @@
 # 隐私说明（Video Download Helper 1.1.5）
 
-生效日期：2026-12-15；更新：2026-12-18（Bilibili / YouTube 站点适配与会话级 Referer 规则）
+生效日期：2026-12-15；更新：2026-12-18（Bilibili 站点适配、YouTube 拒绝边界与会话级 Referer 规则）
 
 ## 摘要
 
@@ -22,8 +22,8 @@
 - **媒体发现**：扩展只被动观察当前标签页已经发出的 HTTP(S) 请求（`webRequest` 只读，不拦截、不修改）。
 - **清单分析**：当检测到 HLS（`.m3u8`）候选时，扩展会请求该清单一次以识别主/子清单关系；用户点击「选择画质」时，会请求清单、密钥 URI 与首段元数据以读取分辨率/时长/预计大小。
 - **保存**：直链由 Chrome 下载；HLS/DASH 由本机 offscreen 引擎请求原清单指定的清单、分片和密钥 URI，再交给 Chrome 保存。请求只发往这些媒体原本所在的站点（及其重定向目标），不会经过开发者或第三方解析/下载服务。
-- **站点适配（Bilibili / YouTube）**：识别到对应公开视频页面时，扩展会带当前浏览器会话的凭据请求该站点自身的公开页面/接口：Bilibili 的 `api.bilibili.com/x/web-interface/view` 与 `x/player/playurl`（读取标题、封面、当前会话获准的 DASH 画质地址），以及这些地址指向的 Bilibili CDN；YouTube 的 `www.youtube.com/watch` 页面（读取页面自带的 `playerResponse`），以及其中明确给出的标准 HLS/直连媒体地址。请求不经过开发者或任何第三方解析服务；扩展不读取 `chrome.cookies`，也不调用私有签名/机器人验证接口。
-- **Bilibili CDN Referer**：部分 Bilibili CDN 要求页面来源。解析到 Bilibili 计划后，扩展使用 `chrome.declarativeNetRequest.updateSessionRules` 增加仅当前浏览器会话有效的规则，只匹配公开 playurl 返回的计划内 CDN 主机，并只对扩展自身发出的请求设置 `Referer: https://www.bilibili.com/`。不修改标签页/页面的网络请求，不持久化规则，浏览器重启自动清除。
+- **站点适配与边界（Bilibili / YouTube）**：只有当用户打开弹窗、悬停视频或点击保存等明确操作后，扩展才会带当前浏览器会话的凭据请求站点自身的公开页面/接口；被动浏览、工具栏空闲刷新不触发站点适配请求。Bilibili：请求 `api.bilibili.com/x/web-interface/view` 与 `x/player/playurl`（读取标题、封面、当前会话获准的 DASH 画质地址）以及这些地址指向的 Bilibili CDN；付费/充电/试看/受限内容直接拒绝。YouTube：仅请求 `www.youtube.com/watch` 页面以判断是否可展示“不提供下载”或访问受限的边界说明，不请求其媒体/清单 URL，也不创建候选或任务。请求不经过开发者或任何第三方解析服务；扩展不读取 `chrome.cookies`，也不调用私有签名/机器人验证接口。
+- **Bilibili CDN Referer**：部分 Bilibili CDN 要求页面来源。只有 Bilibili 任务真正开始执行时才使用 `chrome.declarativeNetRequest.updateSessionRules` 增加仅当前浏览器会话有效的规则；规则限定 `tabIds: [TAB_ID_NONE]`（只匹配不是来自标签页的请求，即扩展自身 fetch）与 `resourceTypes: [xmlhttprequest]`，只作用于公开 playurl 返回的计划内 CDN 主机，设置 `Referer: https://www.bilibili.com/`。不修改标签页/页面的网络请求，不持久化规则；任务结束且没有活跃 Bilibili 任务时删除会话规则，浏览器重启也会清除。
 - **截图/封面**：弹窗仅在页面提供了 HTTP(S) 封面时加载该封面作为缩略图，并设置 `referrerPolicy="no-referrer"`；不额外上传。
 - **没有远程代码**：所有 JavaScript 与媒体库都随扩展本地打包，不在运行时下载或 eval 远程脚本。
 
@@ -50,7 +50,7 @@
 
 ## 安全边界
 
-- 不绕过 DRM、付费墙、登录控制、机器人验证或访问权限；不破解专有签名、不实现私有 SABR 客户端；YouTube 仅在当前页面已公开标准 HLS/无签名直连地址时可保存，否则明确提示；
+- 不绕过 DRM、付费墙、登录控制、机器人验证或访问权限；不破解专有签名、不实现私有 SABR 客户端；YouTube 不提供下载成功路径，只展示不支持/访问受限的边界说明；Bilibili 付费/充电/试看内容明确拒绝；
 - 不提供任何遥测、广告或远程配置；
 - 受保护站点、过期签名链接可能失败；错误信息仅在本地弹窗/记录中显示，不上报。
 

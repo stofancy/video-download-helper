@@ -7,20 +7,20 @@
 ### Added
 
 - **Bilibili 公开普通投稿支持**：在 `/video/BV…` / `/video/av…` 页面通过当前会话读取公开 `view` / `playurl` 信息，把实际获准的 DASH 视频/音频翻译为现有单文件计划；列出真实画质、精确下载所选档位并在本机合并为 MP4。同分辨率优先 H.264、音频优先 AAC；主 CDN 镜像失败时按 URL 列表轮换到备用镜像。
-- **会话级 Bilibili CDN Referer 规则**：新增 `declarativeNetRequestWithHostAccess` 权限；只对公开 playurl 返回的计划内 CDN 主机、只对扩展自身发出的请求添加 `Referer: https://www.bilibili.com/`，使用 `updateSessionRules`，不修改页面流量且浏览器重启清除。
-- **YouTube 标准流条件支持**：解析页面自带 `ytInitialPlayerResponse`；当当前会话公开 `hlsManifestUrl` 或无签名直连 URL（自适应 / 渐进式 MP4）时，复用现有 HLS 或 DASH 引擎保存。SABR-only、仅 `signatureCipher`、机器人/登录/内容验证时在弹窗展示具体原因，0 候选且 0 任务；不破解签名、不实现私有 SABR/PO Token 或绕过校验。
+- **会话级 Bilibili CDN Referer 规则**：新增 `declarativeNetRequestWithHostAccess` 权限；Bilibili 任务真正开始时才对公开 playurl 返回的计划内 CDN 主机安装会话规则，条件限定 `tabIds:[TAB_ID_NONE]` 与 `resourceTypes:['xmlhttprequest']`，只匹配扩展自身 fetch，添加 `Referer: https://www.bilibili.com/`；任务结束/取消/失败且无活跃 Bilibili 任务后移除，不修改页面流量且浏览器重启清除。
+- **YouTube 仅保留拒绝边界**：按评审建议移除 YouTube 下载成功路径（含标准 HLS、无签名自适应/渐进式 MP4），所有页面均 0 候选、0 任务、不请求媒体地址，只解析页面状态并在弹窗展示“不提供下载”或登录/机器人/内容验证等边界说明；manifest、README 与设置页不再宣传 YouTube 适配。
 - **站点适配设计文档** [`docs/SITE-SUPPORT.md`](docs/SITE-SUPPORT.md)：第一性原理问题/目标、方案比较、数据流、实际消融实验与真实公网探测结果。
 
 ### Changed
 
-- DASH 引擎的 `inspect` / `budget` / `start` 接受后台解析的标准 `plan`，跳过 MPD 拉取并复用既有预算、合并、取消、重试与命名；站点计划使用稳定轨道键（Bilibili 真实质量 id + 画质/编码族，YouTube `itag`）而非数组下标，任务只持久化规范页面 URL 与 `source.provider`，短期签名媒体地址（含 YouTube HLS 清单地址）不落盘，重试/Service Worker 重启后重新解析；找不到原轨道时要求重选而不是静默换档。
+- DASH 引擎的 `inspect` / `budget` / `start` 接受后台解析的标准 `plan`，跳过 MPD 拉取并复用既有预算、合并、取消、重试与命名；站点计划使用稳定轨道键（Bilibili 真实质量 id + 画质/编码族）而非数组下标，任务只持久化规范页面 URL 与 `source.provider`，重试/Service Worker 重启后从规范页面重新解析；找不到原轨道时要求重选而不是静默换档。单文件站点轨道改为支持 Range 时按 4 MiB 分块下载，所有 fetch 使用收到数据即重置的 30s 空闲超时，清单重定向后以最终响应 URL 解析相对地址。
 - 通用网络与 DOM 候选继续过滤 `googlevideo.com`，避免把 YouTube 分片或预览地址误报为可保存直链。
 - README、PRODUCT、ARCHITECTURE、PRIVACY、ROADMAP、TEST_REPORT、设置页权限与边界说明同步更新。
 
 ### Tests
 
-- 新增 `tests/e2e/site-adapters.mjs`（真实 Chrome 7/7）：Bilibili 公开 DASH 解析、两档画质、DNR Referer、主镜像 503 回退、360p 精确下载，产物经 ffprobe 验证；接口重排后重试仍按稳定轨道键保存原 360p；YouTube HLS、无签名自适应、渐进式 MP4 三条成功路径；HLS 清单令牌过期后重试重新解析且短期地址不落盘；SABR-only、仅签名、机器人验证三条拒绝路径。
-- 实际消融（临时扩展副本）：去掉站点解析层 → 2 条目标用例因无候选失败；去掉 Referer 规则 → Bilibili 因 CDN 403 失败；去掉备用 URL 轮换 → Bilibili 因主镜像 503 失败；完整实现 7/7。
+- 新增 `tests/e2e/site-adapters.mjs`（真实 Chrome 4/4）：Bilibili 公开 DASH 解析、两档画质、仅扩展请求且任务结束清理的 DNR Referer 规则（页面探针请求不被改写）、Range 206 分块/单轨下载、主镜像 503 回退、360p 精确下载，产物经 ffprobe 验证；接口重排后重试仍按稳定轨道键保存原 360p；付费/充电/试看拒绝；YouTube HLS/自适应/渐进式/SABR/仅签名/机器人六类页面均 0 候选、0 任务、0 媒体请求并展示边界说明；仅打开页面不请求站点接口。
+- 实际消融（临时扩展副本）：去掉站点解析层 → Bilibili 目标用例因无候选失败；去掉 Referer 规则 → Bilibili 因 CDN 403 失败；去掉备用 URL 轮换 → Bilibili 因主镜像 503 失败；完整实现 4/4。
 - 真实公网探测：Bilibili 公开投稿 360p 完整下载成功（14,715,748 字节，ffprobe H.264 640×360 + AAC，212.31 s）；真实 YouTube 本环境返回机器人验证，确认 0 候选 / 0 任务 + 明确提示。
 
 ## [1.1.5] - 2026-12-18

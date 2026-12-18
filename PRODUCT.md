@@ -52,7 +52,7 @@
 - 页面真实暴露的 `<video>` 元数据与 JSON-LD/OG；
 - 标准容器/清单（HLS、DASH）。
 
-**结论 C：优先做通用媒体检测与标准处理，而不是为每个站点复制下载器。** 站点专属代码只做薄翻译：X 补齐作者/正文归属；Bilibili 把当前会话公开的 playurl DASH 信息、YouTube 把页面自带的 playerResponse 翻译成现有 HLS/DASH 计划。解析不了的 SABR-only、签名或受保护内容不放宽核心判断，也不伪造候选。设计与消融证据见 [docs/SITE-SUPPORT.md](docs/SITE-SUPPORT.md)。
+**结论 C：优先做通用媒体检测与标准处理，而不是为每个站点复制下载器。** 站点专属代码只做薄翻译：X 补齐作者/正文归属；Bilibili 把当前会话公开的 playurl DASH 信息翻译成现有 DASH 计划。YouTube 路径因上架政策与真实可用性风险已移除，只保留不支持/访问受限的明确说明，不生成候选。站点付费、充电、试看或受保护内容不放宽核心判断，也不伪造候选。设计与消融证据见 [docs/SITE-SUPPORT.md](docs/SITE-SUPPORT.md)。
 
 ### 3.4 为什么永远有边界？
 
@@ -91,7 +91,7 @@ Chrome 的 DRM CDM 把密钥放在浏览器无法被扩展访问的地方，这�
 | 直链交给 `chrome.downloads` 原生下载 | 最快，保留 Chrome 的进度、中断处理 | 站点需要特殊 Referer/页面上下文时可能失败 |
 | 足够大的可见 `<video>` 悬停/聚焦时显示悬浮保存按钮 | 保存动作应贴着用户正在看的那条视频；X 等 blob/MSE 播放器也必须能一键定位 | 直链可直接判断；blob/MSE 需后台确认该元素已映射到可保存流（contextId），无真实流的 blob-only 仍隐藏；候选映射依赖播放器顺序，需持续真实站点回归 |
 | 不递归遍历所有元素的 shadow root | 信息流页面每次变更遍历全 DOM 的成本不可接受（每 2 秒 + 高频 mutation） | closed/open shadow root 内的视频主要依赖网络嗅探；有公开清单仍能被发现 |
-| 站点适配产出标准计划，而不是新下载器 | Bilibili 公开 playurl DASH 映射到现有单文件 DASH 计划；YouTube 页面自带的 HLS/无签名直连 URL 复用现有 HLS 或同一 DASH 计划 | 只支持站点公开接口/页面实际给出的流；私有协议、签名与受保护内容明确拒绝，接口变化需要维护适配层；YouTube 现代网页常见 SABR-only，因此不保证任意视频可保存 |
+| 站点适配产出标准计划，而不是新下载器 | Bilibili 公开 playurl DASH 映射到现有单文件 DASH 计划；YouTube 不提供下载成功路径，只返回边界说明 | 只支持 Bilibili 公开普通投稿并经付费/充电/试看校验；私有协议、签名与受保护内容明确拒绝，接口变化需要维护适配层 |
 | Bilibili CDN 使用会话级 DNR Referer 规则 | CDN 要求页面 Referer；规则仅匹配公开 playurl 返回的 CDN 主机，仅修改扩展自身发出的请求 | 需要 `declarativeNetRequestWithHostAccess` 权限；规则仅存活于当前浏览器会话；不修改标签页流量 |
 
 ## 7. 范围与验收定义
@@ -114,7 +114,7 @@ DRM、登录/付费墙绕过、YouTube 等专有签名、直播、多 Period DAS
 ### 7.2.1 Unreleased 站点适配范围
 
 - Bilibili 公开普通投稿（`/video/BV…`、`/video/av…`）：读取当前会话公开 playurl DASH 并本机合并；番剧、付费、登录绕过不在范围。
-- YouTube：仅当页面自带 `playerResponse` 暴露标准 `hlsManifestUrl` 或无签名直连 URL 时可保存；SABR-only、仅 `signatureCipher`、机器人/登录/内容验证明确拒绝且不创建任务。
+- YouTube：不提供下载成功路径；无论页面是否给出标准 HLS/无签名直连 URL 都不生成候选或任务，只返回不提供/访问受限的明确说明。
 - 验收证据与消融实验见 [docs/SITE-SUPPORT.md](docs/SITE-SUPPORT.md) 与 [TEST_REPORT.md](TEST_REPORT.md)。
 
 ### 7.3 「问题被解决」的可验证判据
