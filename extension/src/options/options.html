@@ -42,7 +42,7 @@
           </div>
 
           <div class="switch-row">
-            <div class="switch-copy"><span class="switch-title" id="overlay-label">在视频上显示悬浮保存按钮</span><span class="switch-desc">鼠标移到足够大的视频上时，右上角出现「保存视频」。直链可直接保存；HLS / DASH 在该视频已映射到可保存流时显示。关闭后仍可从工具栏图标保存。</span></div>
+            <div class="switch-copy"><span class="switch-title" id="overlay-label">在视频上显示悬浮保存按钮</span><span class="switch-desc">鼠标移到足够大的视频上时，右上角出现「保存视频」；HLS / DASH 等流会同时显示清晰度下拉框，默认选中探测到的最高清晰度。直链可直接保存。关闭后仍可从工具栏图标保存。</span></div>
             <label class="switch"><input id="showOverlay" name="showOverlay" type="checkbox" aria-labelledby="overlay-label"><span class="slider" aria-hidden="true"></span></label>
           </div>
 
@@ -52,12 +52,12 @@
           </div>
 
           <fieldset class="field quality-field">
-            <legend>悬浮按钮与默认下载的画质</legend>
+            <legend>弹窗主按钮的默认画质</legend>
             <div class="radio-grid">
               <label class="radio-card"><input type="radio" name="preferredQuality" value="best"><span class="radio-content"><strong>最佳画质</strong><small>选择分辨率与码率最高的变体，适合收藏原片。</small></span></label>
               <label class="radio-card"><input type="radio" name="preferredQuality" value="smallest"><span class="radio-content"><strong>最小画质</strong><small>选择最省空间/流量的变体，适合快速分享。</small></span></label>
             </div>
-            <p class="hint">在弹窗中点「选择画质」仍可逐次指定其他画质。</p>
+            <p class="hint">这里决定弹窗中「下载最佳/最小画质」主按钮的默认值；视频上的浮窗始终列出探测到的清晰度并默认选中最高档，可在浮窗中单独切换。</p>
           </fieldset>
 
           <div class="field">

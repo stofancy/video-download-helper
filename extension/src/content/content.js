@@ -84,7 +84,7 @@
       let record = records.get(video);
       if (!record) { record = createRecord(video); records.set(video, record); }
       const nextSrc = video.currentSrc || video.src || '';
-      if (record.lastSrc !== nextSrc) { resetButton(record); record.lastSrc = nextSrc; }
+      if (record.lastSrc !== nextSrc) { resetMapping(record); record.lastSrc = nextSrc; }
       updatePosition(record);
     }
     for (const [video, record] of records) {
@@ -104,12 +104,16 @@
     (document.body || document.documentElement).appendChild(host);
     const button = shadow.querySelector('.vdh-save');
     const label = button.querySelector('.vdh-label');
+    const qualityWrap = shadow.querySelector('.vdh-quality-wrap');
+    const qualitySelect = shadow.querySelector('.vdh-quality');
     const toast = shadow.querySelector('.vdh-toast');
     const record = {
-      video, host, shadow, button, label, toast, hideTimer: null, toastTimer: null, visible: false,
+      video, host, shadow, button, label, qualityWrap, qualitySelect, toast, hideTimer: null, toastTimer: null, visible: false,
       busy: false, lastSrc: video.currentSrc || video.src || '',
       id: globalThis.crypto?.randomUUID ? crypto.randomUUID() : `vdh-video-${Date.now().toString(36)}-${nextVideoId++}`,
       canSave: null, checkBusy: false, retryCheckAt: 0, retryTimer: null,
+      mediaKey: '', variants: [], variantsKey: '', variantsLoading: false, variantRequest: 0,
+      selectedVariantId: null,
     };
     button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); quickDownload(record); });
     button.addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -119,6 +123,19 @@
     button.addEventListener('mouseleave', () => scheduleHide(record));
     button.addEventListener('focus', () => show(record));
     button.addEventListener('blur', () => scheduleHide(record));
+    qualitySelect.addEventListener('change', () => {
+      record.selectedVariantId = qualitySelect.value || null;
+    });
+    for (const node of [qualitySelect, qualityWrap]) {
+      node.addEventListener('pointerdown', (event) => event.stopPropagation());
+      node.addEventListener('mousedown', (event) => event.stopPropagation());
+      node.addEventListener('click', (event) => event.stopPropagation());
+      node.addEventListener('touchstart', (event) => event.stopPropagation(), { passive: true });
+      node.addEventListener('mouseenter', () => show(record));
+      node.addEventListener('mouseleave', () => scheduleHide(record));
+      node.addEventListener('focus', () => show(record));
+      node.addEventListener('blur', () => scheduleHide(record));
+    }
     video.addEventListener('mouseenter', () => show(record), { passive: true });
     video.addEventListener('mouseleave', () => scheduleHide(record), { passive: true });
     video.addEventListener('focusin', () => show(record), { passive: true });
@@ -127,26 +144,88 @@
   }
 
   function resetButton(record) {
-    record.busy = false; record.button.disabled = false; record.label.textContent = '保存视频';
-    record.canSave = null; record.retryCheckAt = 0;
+    record.busy = false; record.button.disabled = false; record.qualitySelect.disabled = false;
+    record.label.textContent = '保存视频';
+  }
+
+  function resetMapping(record) {
+    resetButton(record);
+    record.canSave = null; record.retryCheckAt = 0; record.mediaKey = '';
+    record.variants = []; record.variantsKey = ''; record.variantsLoading = false; record.variantRequest += 1;
+    record.selectedVariantId = null;
+    renderQuality(record);
     clearTimeout(record.retryTimer); record.retryTimer = null;
+  }
+
+  function renderQuality(record) {
+    const { qualityWrap, qualitySelect, variants } = record;
+    if (!variants.length) {
+      qualityWrap.hidden = true;
+      if (qualitySelect.options.length) qualitySelect.replaceChildren();
+      qualitySelect.value = '';
+      record.selectedVariantId = null;
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const variant of variants) {
+      const option = document.createElement('option');
+      option.value = String(variant.id); option.textContent = String(variant.label || '清晰度');
+      fragment.append(option);
+    }
+    qualitySelect.replaceChildren(fragment);
+    const keep = record.selectedVariantId && variants.some((variant) => String(variant.id) === String(record.selectedVariantId));
+    const selected = keep ? String(record.selectedVariantId) : String(variants[0].id);
+    qualitySelect.value = selected; record.selectedVariantId = selected;
+    qualityWrap.hidden = false;
+  }
+
+  async function loadOverlayVariants(record, mediaKey) {
+    const key = String(mediaKey || '');
+    if (!key || !record.canSave || record.variantsLoading || record.variantsKey === key) return;
+    record.variantsLoading = true; const requestId = ++record.variantRequest;
+    try {
+      const response = await send({
+        type: 'content.quickVariants',
+        media: { contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), urls: collectVideoSources(record.video).map((item) => item.url) },
+      });
+      if (requestId !== record.variantRequest || record.mediaKey !== key) return;
+      record.variantsKey = key;
+      if (response?.ok === true && response.stream === true && Array.isArray(response.variants) && response.variants.length) {
+        record.variants = response.variants.slice(0, 24).map((variant) => ({ id: String(variant.id), label: String(variant.label || '清晰度') }));
+      } else {
+        record.variants = [];
+      }
+      renderQuality(record);
+    } catch {
+      if (requestId === record.variantRequest && record.mediaKey === key) { record.variantsKey = key; record.variants = []; renderQuality(record); }
+    } finally {
+      if (requestId === record.variantRequest) record.variantsLoading = false;
+    }
   }
 
   function overlayMarkup() {
     return `<style>
       :host{all:initial}
-      .vdh-btn{position:absolute;top:12px;right:12px;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px 0 9px;border:1px solid rgba(255,255,255,.22);border-radius:11px;background:rgba(17,19,24,.86);color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.28);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:600 12.5px/1 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;letter-spacing:.01em;cursor:pointer;opacity:0;transform:translateY(-4px) scale(.98);transition:opacity .16s ease,transform .16s ease,background .16s ease;pointer-events:none;white-space:nowrap;-webkit-font-smoothing:antialiased}
-      :host(.visible) .vdh-btn{opacity:1;transform:none;pointer-events:auto}
+      .vdh-bar{position:absolute;top:12px;right:12px;display:flex;align-items:center;gap:6px;opacity:0;transform:translateY(-4px) scale(.98);transition:opacity .16s ease,transform .16s ease;pointer-events:none}
+      :host(.visible) .vdh-bar{opacity:1;transform:none;pointer-events:auto}
+      .vdh-quality-wrap{position:relative;display:inline-flex;align-items:center}
+      .vdh-quality-wrap[hidden]{display:none}
+      .vdh-quality-wrap::after{content:'';position:absolute;right:11px;top:50%;width:6px;height:6px;border-right:1.7px solid rgba(255,255,255,.78);border-bottom:1.7px solid rgba(255,255,255,.78);transform:translateY(-70%) rotate(45deg);pointer-events:none}
+      .vdh-quality{appearance:none;-webkit-appearance:none;height:34px;max-width:124px;padding:0 27px 0 11px;border:1px solid rgba(255,255,255,.22);border-radius:11px;background:rgba(17,19,24,.86);color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.28);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:600 12.5px/1 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;letter-spacing:.01em;cursor:pointer;outline:none;color-scheme:dark;-webkit-font-smoothing:antialiased}
+      .vdh-quality:hover,.vdh-quality:focus-visible{border-color:#ea5a2a;background:rgba(29,31,38,.96)}
+      .vdh-quality:focus-visible{outline:2px solid #fff;outline-offset:2px}
+      .vdh-quality:disabled{opacity:.7;cursor:progress}
+      .vdh-btn{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px 0 9px;border:1px solid rgba(255,255,255,.22);border-radius:11px;background:rgba(17,19,24,.86);color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.28);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:600 12.5px/1 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;letter-spacing:.01em;cursor:pointer;white-space:nowrap;-webkit-font-smoothing:antialiased}
       .vdh-btn:hover{background:#ea5a2a;border-color:transparent}
       .vdh-btn:active{transform:scale(.97)}
-      .vdh-btn:focus-visible{outline:2px solid #fff;outline-offset:2px;opacity:1;pointer-events:auto}
+      .vdh-btn:focus-visible{outline:2px solid #fff;outline-offset:2px}
       .vdh-btn:disabled{opacity:.7;cursor:progress}
       .vdh-icon{width:17px;height:17px;display:block;flex:none}
       .vdh-toast{position:absolute;top:54px;right:12px;max-width:min(280px,calc(100% - 24px));padding:8px 10px;border-radius:9px;background:rgba(17,19,24,.93);color:#f8fafc;box-shadow:0 8px 24px rgba(0,0,0,.28);font:500 12px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;pointer-events:none}
       .vdh-toast[hidden]{display:none}
       .vdh-toast[data-type='error']{background:rgba(127,29,29,.96);color:#fff}
-      @media (prefers-reduced-motion:reduce){.vdh-btn{transition:none}}
-    </style><button class="vdh-btn vdh-save" type="button" aria-label="保存此视频" title="用 Video Download Helper 保存此视频"><svg class="vdh-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0 4.2-4.2M12 14.5l-4.2-4.2M5 19.2h14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="vdh-label">保存视频</span></button><div class="vdh-toast" role="status" aria-live="polite" hidden></div>`;
+      @media (prefers-reduced-motion:reduce){.vdh-bar{transition:none}}
+    </style><div class="vdh-bar"><span class="vdh-quality-wrap" hidden><select class="vdh-quality" aria-label="下载清晰度" title="选择下载清晰度"></select></span><button class="vdh-btn vdh-save" type="button" aria-label="保存此视频" title="用 Video Download Helper 保存此视频"><svg class="vdh-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0 4.2-4.2M12 14.5l-4.2-4.2M5 19.2h14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="vdh-label">保存视频</span></button></div><div class="vdh-toast" role="status" aria-live="polite" hidden></div>`;
   }
 
   function reveal(record) {
@@ -177,24 +256,38 @@
     if (record.checkBusy) return;
     record.checkBusy = true;
     let saveable = false;
+    let stream = false;
+    let mediaKey = '';
     try {
       const response = await send({
         type: 'content.canQuickSave',
         media: { contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), urls: collectVideoSources(record.video).map((item) => item.url) },
       });
       saveable = response?.ok === true && response.saveable === true;
+      stream = response?.stream === true;
+      mediaKey = typeof response?.mediaKey === 'string' ? response.mediaKey : '';
     } catch { saveable = false; }
     finally { record.checkBusy = false; }
     record.canSave = saveable; record.retryCheckAt = Date.now() + 1500;
+    record.mediaKey = saveable ? mediaKey : '';
     const pointerInside = () => {
       const rect = record.video.getBoundingClientRect();
       return Boolean(pointerPoint) && pointerPoint.x >= rect.left && pointerPoint.x <= rect.right && pointerPoint.y >= rect.top && pointerPoint.y <= rect.bottom;
     };
     if (saveable) {
+      if (stream && mediaKey) {
+        // Do not block the button on manifest inspection: reveal immediately,
+        // then fill the clarity selector in the background with the highest
+        // detected variant selected by default.
+        loadOverlayVariants(record, mediaKey);
+      } else if (record.variants.length) {
+        record.variants = []; renderQuality(record);
+      }
       // Only reveal if the pointer is still over this video (or it was already
       // being shown via a native mouseenter/focus path).
       if (record.visible || pointerInside()) reveal(record);
     } else {
+      if (record.variants.length) { record.variants = []; renderQuality(record); }
       record.visible = false; record.host.classList.remove('visible'); record.host.style.display = 'none';
       // If the user keeps the pointer on this video (common on X timelines where
       // the manifest arrives after first hover), silently re-check after the
@@ -207,7 +300,9 @@
   function scheduleHide(record) {
     clearTimeout(record.hideTimer);
     record.hideTimer = root.setTimeout(() => {
-      if (record.button.matches(':hover') || record.shadow.activeElement === record.button || record.button.disabled) return;
+      const active = record.shadow.activeElement;
+      if (record.button.matches(':hover') || record.qualitySelect.matches(':hover')
+        || active === record.button || active === record.qualitySelect || record.button.disabled) return;
       record.visible = false;
       record.host.classList.remove('visible');
     }, 280);
@@ -262,16 +357,21 @@
 
   async function quickDownload(record) {
     if (record.busy) return;
-    record.busy = true; record.button.disabled = true; record.label.textContent = '正在加入…';
+    record.busy = true; record.button.disabled = true; record.qualitySelect.disabled = true; record.label.textContent = '正在加入…';
     try {
       const urls = collectVideoSources(record.video).map((item) => item.url);
+      const selectedLabel = record.selectedVariantId && record.qualitySelect.selectedIndex >= 0
+        ? String(record.qualitySelect.options[record.qualitySelect.selectedIndex]?.textContent || '') : '';
       const response = await send({
         type: 'content.quickDownload',
-        media: { urls, contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), title: getVideoTitle(record.video, metadata()) },
+        media: {
+          urls, contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'),
+          title: getVideoTitle(record.video, metadata()), variantId: record.selectedVariantId || null,
+        },
       });
       if (!response?.ok) throw new Error(response?.error?.message || '无法开始下载，请点击工具栏图标重试');
       record.label.textContent = '已加入下载';
-      showToast(record, '已开始保存。进度和画质可在工具栏图标中查看。', 'success');
+      showToast(record, selectedLabel ? `已开始保存 ${selectedLabel}。进度可在工具栏图标中查看。` : '已开始保存。进度可在工具栏图标中查看。', 'success');
       root.setTimeout(() => { if (record.video.isConnected) resetButton(record); }, 6000);
     } catch (error) {
       resetButton(record);
