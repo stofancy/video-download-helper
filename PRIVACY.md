@@ -20,7 +20,7 @@
 ## 网络请求
 
 - **媒体发现**：扩展只被动观察当前标签页已经发出的 HTTP(S) 请求（`webRequest` 只读，不拦截、不修改）。
-- **清单分析**：当检测到 HLS（`.m3u8`）候选时，扩展会请求该清单一次以识别主/子清单关系；用户点击「选择画质」时，会请求清单、密钥 URI 与首段元数据以读取分辨率/时长/预计大小。
+- **清单分析**：当检测到 HLS（`.m3u8`）候选时，扩展会请求该清单一次以识别主/子清单关系；用户点击「选择画质」，或在视频浮窗中把指针移入/聚焦/按下清晰度控件时，才会请求清单、密钥 URI 与首段元数据以读取分辨率/时长/预计大小；仅悬停显示保存按钮不会触发这项探测，探测失败保留占位并在后续显式交互时限频重试。
 - **保存**：直链由 Chrome 下载；HLS/DASH 由本机 offscreen 引擎请求原清单指定的清单、分片和密钥 URI，再交给 Chrome 保存。请求只发往这些媒体原本所在的站点（及其重定向目标），不会经过开发者或第三方解析/下载服务。
 - **站点适配与边界（Bilibili / YouTube）**：只有当用户打开弹窗、悬停视频或点击保存等明确操作后，扩展才会带当前浏览器会话的凭据请求站点自身的公开页面/接口；被动浏览、工具栏空闲刷新不触发站点适配请求。Bilibili：请求 `api.bilibili.com/x/web-interface/view` 与 `x/player/playurl`（读取标题、封面、当前会话获准的 DASH 画质地址）以及这些地址指向的 Bilibili CDN；仅当接口实际只返回试看片段（`is_preview`/时长明显更短）或 DRM 时拒绝，不因付费/充电标记拦截当前会话已获完整正片。YouTube：请求 `www.youtube.com/watch` 页面读取 `playerResponse`，仅在其公开标准 `hlsManifestUrl` 或无签名直连媒体地址时请求对应 HLS/DASH 地址；SABR-only、仅签名、登录/机器人/内容验证不创建候选或任务。本扩展个人自用、不提交商店审核。请求不经过开发者或任何第三方解析服务；扩展不读取 `chrome.cookies`，也不调用私有签名/机器人验证接口。
 - **Bilibili CDN Referer**：部分 Bilibili CDN 要求页面来源。只有 Bilibili 任务真正开始执行时才使用 `chrome.declarativeNetRequest.updateSessionRules` 增加仅当前浏览器会话有效的规则；规则限定 `tabIds: [TAB_ID_NONE]`（只匹配不是来自标签页的请求，即扩展自身 fetch）与 `resourceTypes: [xmlhttprequest]`，只作用于公开 playurl 返回的计划内 CDN 主机，设置 `Referer: https://www.bilibili.com/`。不修改标签页/页面的网络请求，不持久化规则；任务结束且没有活跃 Bilibili 任务时删除会话规则，浏览器重启也会清除。
