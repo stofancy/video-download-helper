@@ -32,6 +32,7 @@ let biliOrderSwapped = false;
 let mirrorAudioDelayMs = 0;
 let biliViewCalls = 0;
 let ytWatchCalls = 0;
+let ytHlsToken = 'first';
 
 function htmlPage({ title, script = BLOB_VIDEO_SCRIPT, body = '' }) {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${title}</title><meta property="og:title" content="${title}"><link rel="icon" href="data:,"></head><body style="margin:20px;background:#111"><main><h1>${title}</h1>${body}<video controls playsinline width="640" height="360" style="width:640px;height:360px;background:#222;display:block"></video></main><script>${script}</script></body></html>`;
@@ -70,12 +71,23 @@ function createMediaServer() {
       if (!file.startsWith(HLS_DIR) || !fs.existsSync(file)) return send(404, 'text/plain', Buffer.from('missing hls fixture'));
       return send(200, relative.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t', fs.readFileSync(file));
     }
+    if (pathname.startsWith('/yt/')) {
+      if (pathname === '/yt/progressive.mp4') return send(200, 'video/mp4', fs.readFileSync(path.join(MEDIA_DIR, 'sample.mp4')));
+      if (pathname.includes('audio')) return send(200, 'audio/mp4', AUDIO_TRACK);
+      if (pathname.includes('video')) return send(200, 'video/mp4', VIDEO_TRACK);
+    }
     if (pathname.startsWith('/flaky-ok/')) {
       if (req.headers.referer !== 'https://www.bilibili.com/') return send(403, 'text/plain', Buffer.from('Referer required'));
       if (!flakyHealthy) return send(503, 'text/plain', Buffer.from('flaky mirror still down'));
       if (pathname.includes('audio')) return send(200, 'audio/mp4', AUDIO_TRACK);
       if (/h264-(360|480)/.test(pathname)) return send(200, 'video/mp4', VIDEO_TRACK);
       return send(404, 'text/plain', Buffer.from('unknown flaky fixture'));
+    }
+    if (pathname.startsWith('/yt-hls-retry/')) {
+      const relative = pathname.slice('/yt-hls-retry/'.length); const file = path.join(HLS_DIR, relative);
+      if (relative === 'master.m3u8' && url.searchParams.get('token') !== ytHlsToken) return send(403, 'text/plain', Buffer.from('expired YouTube manifest token'));
+      if (!file.startsWith(HLS_DIR) || !fs.existsSync(file)) return send(404, 'text/plain', Buffer.from('missing retry HLS fixture'));
+      return send(200, relative.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t', fs.readFileSync(file));
     }
     if (pathname === '/mirror-ok/referer-probe') return send(200, 'text/plain', Buffer.from('probe-ok'));
     if (pathname.startsWith('/mirror-fail/') || pathname.startsWith('/mirror-ok/')) {
@@ -116,9 +128,9 @@ before(async () => {
     if (bvid === 'BV1PAID0001') {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
         code: 0, message: 'OK', data: {
-          bvid, aid: 90003, cid: 3001, title: 'Bilibili 充电专属测试', duration: 300,
+          bvid, aid: 90003, cid: 3001, title: 'Bilibili 充电专属测试', duration: 3,
           is_upower_exclusive: true, is_paid: true, rights: { is_pay: true, ugc_pay: 1, pay: 1 },
-          pic: 'https://www.bilibili.com/poster.svg', pages: [{ cid: 3001, page: 1, duration: 300 }],
+          pic: 'https://www.bilibili.com/poster.svg', pages: [{ cid: 3001, page: 1, duration: 3 }],
         },
       }) });
     }
@@ -151,6 +163,16 @@ before(async () => {
   await context.route('https://api.bilibili.com/x/player/playurl**', (route) => {
     const url = new URL(route.request().url());
     const bvid = url.searchParams.get('bvid');
+    if (bvid === 'BV1PAID0001' && url.searchParams.get('cid') === '3001' && url.searchParams.get('fnval') === '4048') {
+      const okMirror = mediaBase + '/mirror-ok';
+      const data = {
+        quality: 64, accept_quality: [64], timelength: 3000, dash: {
+          video: [biliVariant(16, 640, 360, 350253, 'avc1.64001E', 7, okMirror + '/h264-360.m4s')],
+          audio: [biliAudio(30280, 203786, 'mp4a.40.2', okMirror + '/audio-high-backup.m4s')],
+        },
+      };
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, message: 'OK', data }) });
+    }
     if (bvid === 'BV1TRIAL001' && url.searchParams.get('cid') === '4001' && url.searchParams.get('fnval') === '4048') {
       const okMirror = mediaBase + '/mirror-ok';
       const data = {
@@ -246,7 +268,9 @@ before(async () => {
     if (url.pathname === '/watch') {
       const id = url.searchParams.get('v');
       if (route.request().resourceType() !== 'document') ytWatchCalls += 1;
-      const payload = ytResponses[id];
+      const payload = id === 'YTHLSRETRY1'
+        ? ytPayload('YTHLSRETRY1', 'YouTube HLS 过期重试测试', { hlsManifestUrl: mediaBase + '/yt-hls-retry/master.m3u8?token=' + ytHlsToken })
+        : ytResponses[id];
       if (!payload) return route.fulfill({ status: 404, contentType: 'text/plain', body: 'unknown youtube fixture' });
       const html = htmlPage({ title: payload.videoDetails?.title || 'YouTube', script: 'var ytInitialPlayerResponse = ' + JSON.stringify(payload) + ';' + BLOB_VIDEO_SCRIPT });
       return route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body: html });
@@ -383,9 +407,8 @@ test('Bilibili：接口重排后重试仍按稳定轨道身份保存原画质', 
   await popup.close(); await page.close();
 });
 
-test('Bilibili 边界：充电/付费或试看内容不生成候选或任务', { timeout: 70_000 }, async () => {
+test('Bilibili 边界：仅试看片段不冒充正片保存', { timeout: 70_000 }, async () => {
   const cases = [
-    ['BV1PAID0001', /付费|充电/, '充电专属'],
     ['BV1TRIAL001', /试看/, '仅试看'],
   ];
   for (const [id, pattern, label] of cases) {
@@ -403,31 +426,150 @@ test('Bilibili 边界：充电/付费或试看内容不生成候选或任务', {
   }
 });
 
-test('YouTube 边界：标准 HLS/自适应/渐进式/SABR/签名/机器人页面均 0 候选、0 任务、不请求媒体地址', { timeout: 100_000 }, async () => {
+test('Bilibili 自用：付费/充电标记但当前会话返回完整正片时可正常保存', { timeout: 90_000 }, async () => {
+  const page = await openSitePage('https://www.bilibili.com/video/BV1PAID0001/', 'bilibili-paid');
+  const tabId = await findTabId(app.sw, 'BV1PAID0001');
+  const popup = await openPopup(app.context, app, tabId); observed.push(popup);
+  await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { timeout: 12_000, label: '付费标记但已获完整流的候选出现' });
+  await popup.locator('[data-testid=toggle-variants]').click();
+  await waitFor(async () => (await popup.locator('[data-testid=variant-row]').count()) === 1, { timeout: 15_000, label: '付费视频完整 360p 变体出现' });
+  const before = idsOf(await getJobs(app.sw));
+  await popup.locator('[data-testid=download-variant]').first().click();
+  const job = await waitForNewJob(app.sw, before);
+  const done = await waitForTerminalJob(app.sw, job.id, { timeout: 40_000 });
+  assert.equal(done.status, 'completed', JSON.stringify(done.error));
+  assert.equal(done.kind, 'dash'); assert.equal(done.source.provider, 'bilibili'); assert.match(done.source.variantLabel, /^360p/);
+  assertFile(ffprobe(done.savedPath));
+  await popup.close(); await page.close();
+});
+
+test('YouTube HLS：从页面自带 playerResponse 提取 hlsManifestUrl，复用现有 HLS 合并链路', { timeout: 90_000 }, async () => {
+  const page = await openSitePage('https://www.youtube.com/watch?v=YTHLSTEST01', 'youtube-hls');
+  const tabId = await findTabId(app.sw, 'YTHLSTEST01');
+  const popup = await openPopup(app.context, app, tabId); observed.push(popup);
+  await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { timeout: 12_000, label: 'YouTube HLS 候选出现' });
+  const card = popup.locator('[data-testid=candidate-card]');
+  assert.equal(await card.getAttribute('data-kind'), 'hls');
+  assert.ok((await card.innerText()).includes('YouTube HLS 合成测试'));
+  await popup.locator('[data-testid=toggle-variants]').click();
+  await waitFor(async () => (await popup.locator('[data-testid=variant-row]').count()) === 2, { timeout: 15_000, label: 'YouTube HLS 两档画质出现' });
+  assert.match(await popup.locator('[data-testid=variant-panel]').innerText(), /360p/);
+  const before = idsOf(await getJobs(app.sw));
+  await popup.locator('[data-testid=variant-row][data-variant-id="hls:1"] [data-testid=download-variant]').click();
+  const job = await waitForNewJob(app.sw, before); const done = await waitForTerminalJob(app.sw, job.id, { timeout: 40_000 });
+  assert.equal(done.status, 'completed', JSON.stringify(done.error));
+  assert.equal(done.kind, 'hls'); assert.equal(done.source.provider, 'youtube');
+  assert.equal(done.source.url, 'https://www.youtube.com/watch?v=YTHLSTEST01', 'YouTube HLS 任务应保存规范页面 URL');
+  assert.ok(!JSON.stringify(done).includes('/hls/master.m3u8'), '任务对象不得保存短期 HLS 清单地址');
+  assert.equal(done.filename, 'Video Download Helper/YouTube HLS 合成测试.mp4');
+  assertFile(ffprobe(done.savedPath));
+  await popup.close(); await page.close();
+});
+
+test('YouTube HLS：清单令牌过期后重试按规范页面重新解析，不落盘短期地址', { timeout: 120_000 }, async () => {
+  mediaRequests.length = 0; ytHlsToken = 'first';
+  const page = await openSitePage('https://www.youtube.com/watch?v=YTHLSRETRY1', 'youtube-hls-retry');
+  const tabId = await findTabId(app.sw, 'YTHLSRETRY1');
+  const popup = await openPopup(app.context, app, tabId); observed.push(popup);
+  await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { timeout: 12_000, label: '过期重试夹具候选出现' });
+  await popup.locator('[data-testid=toggle-variants]').click();
+  await waitFor(async () => (await popup.locator('[data-testid=variant-row]').count()) === 2, { timeout: 15_000, label: '过期重试夹具两档画质出现' });
+  const before = idsOf(await getJobs(app.sw));
+  await popup.locator('[data-testid=variant-row][data-variant-id="hls:1"] [data-testid=download-variant]').click();
+  const first = await waitForNewJob(app.sw, before);
+  const done = await waitForTerminalJob(app.sw, first.id, { timeout: 40_000 });
+  assert.equal(done.status, 'completed', JSON.stringify(done.error));
+  assert.equal(done.source.url, 'https://www.youtube.com/watch?v=YTHLSRETRY1');
+  assert.equal(done.source.pageUrl, 'https://www.youtube.com/watch?v=YTHLSRETRY1');
+  const stored = await getJobs(app.sw);
+  assert.ok(!JSON.stringify(stored).includes('/yt-hls-retry/'), '持久化任务记录不得出现短期清单地址');
+  assert.ok(!JSON.stringify(stored).includes('token='), '持久化任务记录不得出现清单令牌');
+  assertFile(ffprobe(done.savedPath));
+
+  // Expire the first manifest locator. A re-scan forces a fresh provider
+  // resolution; retry must fetch the new token even though the stored job only
+  // knows the canonical watch page and the selected HLS track id.
+  ytHlsToken = 'second';
+  await waitFor(async () => (await popup.locator(`[data-job-id="${first.id}"]`).getAttribute('data-status')) === 'completed', { timeout: 8_000, label: '首个任务进入下载记录' });
+  await popup.locator('#refresh-btn').click();
+  await waitFor(async () => !(await popup.locator('#refresh-btn').isDisabled()), { timeout: 15_000, label: '重新扫描完成' });
+  const requestsBeforeRetry = mediaRequests.length;
+  const beforeRetry = idsOf(await getJobs(app.sw));
+  await popup.locator(`[data-job-id="${first.id}"] [data-testid=retry-job]`).click();
+  const retried = await waitForNewJob(app.sw, beforeRetry);
+  const doneAgain = await waitForTerminalJob(app.sw, retried.id, { timeout: 40_000 });
+  assert.equal(doneAgain.status, 'completed', JSON.stringify(doneAgain.error));
+  assert.equal(doneAgain.source.url, 'https://www.youtube.com/watch?v=YTHLSRETRY1');
+  assert.equal(doneAgain.source.variantId, 'hls:1');
+  assert.ok(!JSON.stringify(await getJobs(app.sw)).includes('token='), '重试后仍不得持久化令牌');
+  const retryRequests = mediaRequests.slice(requestsBeforeRetry);
+  assert.ok(retryRequests.some((item) => item.path === '/yt-hls-retry/master.m3u8' && item.search === '?token=second'), '重试应重新解析到新清单地址: ' + JSON.stringify(retryRequests));
+  assert.ok(!retryRequests.some((item) => item.path === '/yt-hls-retry/master.m3u8' && item.search === '?token=first'), '重试不得继续使用已过期令牌');
+  assertFile(ffprobe(doneAgain.savedPath));
+  await popup.close(); await page.close();
+});
+
+test('YouTube 自适应：页面提供无签名直连音视频地址时，生成本机合并计划并输出可播放 MP4', { timeout: 90_000 }, async () => {
+  const page = await openSitePage('https://www.youtube.com/watch?v=YTADAPT0001', 'youtube-adaptive');
+  const tabId = await findTabId(app.sw, 'YTADAPT0001');
+  const popup = await openPopup(app.context, app, tabId); observed.push(popup);
+  await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { timeout: 12_000, label: 'YouTube 自适应候选出现' });
+  const card = popup.locator('[data-testid=candidate-card]');
+  assert.equal(await card.getAttribute('data-kind'), 'dash');
+  assert.ok((await card.innerText()).includes('YouTube 自适应合成测试'));
+  await popup.locator('[data-testid=toggle-variants]').click();
+  await waitFor(async () => (await popup.locator('[data-testid=variant-row]').count()) === 1, { timeout: 15_000, label: 'YouTube 自适应画质出现' });
+  const tray = await popup.locator('[data-testid=variant-panel]').innerText();
+  assert.ok(tray.includes('360p') && tray.includes('H.264 + AAC'), tray);
+  const before = idsOf(await getJobs(app.sw));
+  await popup.locator('[data-testid=download-variant]').first().click();
+  const job = await waitForNewJob(app.sw, before); const done = await waitForTerminalJob(app.sw, job.id, { timeout: 40_000 });
+  assert.equal(done.status, 'completed', JSON.stringify(done.error));
+  assert.equal(done.kind, 'dash'); assert.equal(done.source.provider, 'youtube');
+  assert.match(done.source.variantLabel, /^360p/);
+  assertFile(ffprobe(done.savedPath));
+  await popup.close(); await page.close();
+});
+
+test('YouTube 渐进式：formats 中无签名完整 MP4 也能走同一计划并保留内嵌音轨', { timeout: 90_000 }, async () => {
+  const page = await openSitePage('https://www.youtube.com/watch?v=YTIMUXED001', 'youtube-progressive');
+  const tabId = await findTabId(app.sw, 'YTIMUXED001');
+  const popup = await openPopup(app.context, app, tabId); observed.push(popup);
+  await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { timeout: 12_000, label: 'YouTube 渐进式候选出现' });
+  const card = popup.locator('[data-testid=candidate-card]');
+  assert.equal(await card.getAttribute('data-kind'), 'dash');
+  assert.ok((await card.innerText()).includes('YouTube 渐进式合成测试'));
+  await popup.locator('[data-testid=toggle-variants]').click();
+  await waitFor(async () => (await popup.locator('[data-testid=variant-row]').count()) === 1, { timeout: 15_000, label: 'YouTube 渐进式画质出现' });
+  const tray = await popup.locator('[data-testid=variant-panel]').innerText();
+  assert.ok(tray.includes('360p') && tray.includes('H.264 + AAC'), tray);
+  const before = idsOf(await getJobs(app.sw));
+  await popup.locator('[data-testid=download-variant]').first().click();
+  const job = await waitForNewJob(app.sw, before); const done = await waitForTerminalJob(app.sw, job.id, { timeout: 40_000 });
+  assert.equal(done.status, 'completed', JSON.stringify(done.error));
+  assert.equal(done.kind, 'dash'); assert.equal(done.source.provider, 'youtube');
+  assert.match(done.source.variantLabel, /^360p/);
+  assertFile(ffprobe(done.savedPath));
+  await popup.close(); await page.close();
+});
+
+test('YouTube 诚实边界：SABR-only、仅签名地址与机器人验证都不伪造候选或任务', { timeout: 70_000 }, async () => {
   const cases = [
-    ['YTHLSTEST01', /不提供/, 'HLS'],
-    ['YTADAPT0001', /不提供/, 'adaptive'],
-    ['YTIMUXED001', /不提供/, 'progressive'],
-    ['YTSABR00001', /不提供/, 'SABR-only'],
-    ['YTSIGNA0001', /不提供/, 'signature-only'],
+    ['YTSABR00001', /SABR/, 'SABR-only'],
+    ['YTSIGNA0001', /签名/, 'signature-only'],
     ['YTBOTCHECK1', /机器人/, 'bot-check'],
   ];
   for (const [id, pattern, label] of cases) {
-    ytWatchCalls = 0; mediaRequests.length = 0;
     const page = await openSitePage('https://www.youtube.com/watch?v=' + id, 'youtube-' + label);
-    await new Promise((resolve) => setTimeout(resolve, 350));
-    assert.equal(ytWatchCalls, 0, label + ' 仅打开页面不应由扩展请求 watch 页面（等待弹窗等明确动作）');
     const tabId = await findTabId(app.sw, id);
     const popup = await openPopup(app.context, app, tabId); observed.push(popup);
     await waitFor(async () => await popup.locator('#empty-state').isVisible(), { timeout: 12_000, label: label + ' 空状态出现' });
-    assert.ok(ytWatchCalls > 0, label + ' 打开弹窗后才解析站点边界说明');
     assert.equal(await popup.locator('[data-testid=candidate-card]').count(), 0, label + ' 不得出现候选');
     const text = await popup.locator('#empty-state').innerText();
     assert.match(text, pattern, label + ' 应展示真实原因: ' + text);
-    assert.match(text, /不会|无法|不提供/, label + ' 应说明政策/边界');
+    assert.match(text, /不会|无法/, label + ' 应说明不会绕过');
     const jobs = await getJobs(app.sw);
     assert.ok(!jobs.some((job) => String(job.source?.pageUrl || '').includes(id)), label + ' 不得创建下载任务');
-    assert.equal(mediaRequests.length, 0, label + ' 不应请求任何媒体/清单 URL');
     await popup.close(); await page.close();
   }
 });

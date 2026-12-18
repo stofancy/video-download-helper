@@ -98,6 +98,10 @@ export function detectProvider(pageUrl) {
   return null;
 }
 
+function isUsableHttpUrl(value) {
+  try { const url = new URL(value); return url.protocol === 'http:' || url.protocol === 'https:'; } catch { return false; }
+}
+
 function cleanTitle(value, fallback) {
   return String(value || '').replace(/\s+/g, ' ').trim().slice(0, 240) || fallback;
 }
@@ -148,6 +152,13 @@ function codecFamily(codecs, codecid) {
 export function bilibiliTrackKey(raw, width, height) {
   const qualityId = String(raw?.id ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24) || 'q';
   return `bili:${qualityId}:${width}x${height}:${codecFamily(raw?.codecs, raw?.codecid)}`;
+}
+
+export function youtubeTrackKey(field, height, parsed) {
+  const itag = String(field?.itag ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 24);
+  if (itag) return `yt:${itag}`;
+  const label = String(field?.qualityLabel || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16);
+  return `yt:${height}:${codecFamily(parsed?.codecs, null)}${label ? `:${label}` : ''}`;
 }
 
 export function buildBilibiliPlan(play, fallbackDuration = null) {
@@ -209,9 +220,6 @@ export async function resolveBilibili(pageUrl, { signal } = {}) {
   if (!parsed) throw new ProviderError('SITE_UNSUPPORTED_URL', '无法识别这个 Bilibili 视频地址。');
   const viewUrl = `https://api.bilibili.com/x/web-interface/view?${parsed.idKey}=${encodeURIComponent(parsed.idValue)}`;
   const view = await fetchBilibiliJson(viewUrl, { signal });
-  const viewRestricted = view?.is_upower_exclusive === true || view?.is_paid === true || view?.is_charge === true
-    || view?.rights?.is_pay === true || Number(view?.rights?.ugc_pay) > 0 || Number(view?.rights?.pay) > 0;
-  if (viewRestricted) throw new ProviderError('SITE_RESTRICTED', '这个 Bilibili 视频是付费或充电专属内容；扩展不会绕过访问限制，也未创建候选或任务。');
   const pages = Array.isArray(view?.pages) && view.pages.length ? view.pages : [];
   const page = pages[parsed.page - 1];
   if (pages.length && !page) throw new ProviderError('SITE_INVALID_PAGE', `这个 Bilibili 视频没有第 ${parsed.page} 个分 P。`);
@@ -373,6 +381,108 @@ export function extractPlayerResponse(html) {
   return null;
 }
 
+function parseMimeType(value) {
+  const raw = String(value || '');
+  const base = raw.split(';')[0].trim().toLowerCase();
+  const codecs = /codecs\s*=\s*"?([^";]+)"?/i.exec(raw)?.[1]?.trim() || '';
+  return { base, codecs };
+}
+
+function youtubeCodecRank(field) {
+  const { base, codecs } = parseMimeType(field?.mimeType);
+  const codec = codecs.toLowerCase();
+  const container = base.includes('mp4') ? 0 : 1;
+  const videoRank = /^avc1/.test(codec) ? 0 : /^av01/.test(codec) ? 1 : /^vp0?9/.test(codec) ? 2 : 3;
+  return videoRank * 2 + container;
+}
+
+function youtubeAudioRank(field) {
+  const { base, codecs } = parseMimeType(field?.mimeType);
+  const aac = /^mp4a/i.test(codecs) && base === 'audio/mp4' ? 0 : base === 'audio/mp4' ? 1 : 2;
+  return aac;
+}
+
+export function buildYoutubePlan(playerResponse) {
+  const streaming = playerResponse?.streamingData;
+  if (!streaming || typeof streaming !== 'object') throw new ProviderError('SITE_NO_STREAM', 'YouTube 页面没有返回可用的播放信息。');
+  const details = playerResponse?.videoDetails || {};
+  const detailsDuration = Number(details.lengthSeconds) > 0 ? Number(details.lengthSeconds) : null;
+  const adaptive = Array.isArray(streaming.adaptiveFormats) ? streaming.adaptiveFormats : [];
+  const progressive = Array.isArray(streaming.formats) ? streaming.formats : [];
+  const all = [...adaptive, ...progressive];
+  const usable = (field) => field && typeof field.url === 'string' && isUsableHttpUrl(field.url) && !field.signatureCipher && !field.cipher;
+
+  const directVideos = adaptive.filter((field) => usable(field) && parseMimeType(field.mimeType).base.startsWith('video/'));
+  const directAudios = adaptive.filter((field) => usable(field) && parseMimeType(field.mimeType).base.startsWith('audio/'));
+
+  const makeVideoGroups = (list) => {
+    const groups = new Map();
+    for (const field of list) {
+      const parsed = parseMimeType(field?.mimeType); const url = normalizeHttpUrl(field.url);
+      const height = Number(field.height) || Number(/^(\d+)p/.exec(String(field.qualityLabel || ''))?.[1]) || 0;
+      const width = Number(field.width) || 0;
+      if (!url || !height) continue;
+      const rawCodecs = parsed.codecs.split(',').map((part) => part.trim()).filter(Boolean);
+      const item = {
+        field, url, width, height, codecs: rawCodecs[0] || parsed.codecs, audioCodec: rawCodecs.length > 1 ? rawCodecs.slice(1).join(' + ') : '',
+        bandwidth: Number(field.bitrate || field.averageBitrate) || 0,
+        rank: youtubeCodecRank(field),
+        durationSeconds: Number(field.approxDurationMs) > 0 ? Number(field.approxDurationMs) / 1000 : null,
+        trackKey: youtubeTrackKey(field, height, parsed),
+      };
+      const key = `${height}:${field.qualityLabel || ''}`;
+      const previous = groups.get(key);
+      if (!previous || item.rank < previous.rank || (item.rank === previous.rank && item.bandwidth > previous.bandwidth)) groups.set(key, item);
+    }
+    return [...groups.values()].map((item) => ({
+      single: true, singleUrl: item.url, urls: [item.url],
+      trackKey: item.trackKey,
+      width: item.width, height: item.height, bandwidth: item.bandwidth,
+      codecs: item.codecs, audioCodec: item.audioCodec, mimeType: parseMimeType(item.field.mimeType).base || 'video/mp4',
+      frameRate: Number(item.field.fps) || null, durationSeconds: item.durationSeconds,
+    }));
+  };
+
+  const durationOf = (field) => {
+    const ms = Number(field?.approxDurationMs);
+    return Number.isFinite(ms) && ms > 0 ? ms / 1000 : null;
+  };
+
+  let video = makeVideoGroups(directVideos);
+  let audio = [];
+  let duration = detailsDuration;
+  if (video.length && directAudios.length) {
+    const usableAudios = directAudios.map((field) => ({ field, url: normalizeHttpUrl(field.url), ...parseMimeType(field.mimeType), bandwidth: Number(field.bitrate || field.averageBitrate) || 0, rank: youtubeAudioRank(field) }))
+      .filter((item) => item.url);
+    usableAudios.sort((a, b) => a.rank - b.rank || b.bandwidth - a.bandwidth);
+    const best = usableAudios[0];
+    if (!best) throw new ProviderError('SITE_NO_AUDIO', 'YouTube 返回的音频轨道缺少可用地址。');
+    audio = [{
+      single: true, singleUrl: best.url, urls: [best.url],
+      bandwidth: best.bandwidth, codecs: best.codecs, mimeType: best.base || 'audio/mp4',
+    }];
+    duration = Math.max(...video.map((rep) => rep.durationSeconds || 0), duration || 0, durationOf(best.field) || 0) || null;
+  } else {
+    const directProgressive = progressive.filter((field) => usable(field) && parseMimeType(field.mimeType).base.startsWith('video/'));
+    video = makeVideoGroups(directProgressive);
+    if (video.length) {
+      duration = Math.max(...video.map((rep) => rep.durationSeconds || 0), duration || 0) || null;
+    }
+  }
+  if (video.length) {
+    return { provider: 'youtube', duration, video, audio };
+  }
+
+  const hasCipherOnly = all.some((field) => field && (field.signatureCipher || field.cipher) && !usable(field));
+  if (hasCipherOnly) {
+    throw new ProviderError('SITE_SIGNATURE_REQUIRED', 'YouTube 当前只提供需要专有签名解密的媒体地址；扩展不破解签名，因此无法保存这个视频。');
+  }
+  if (streaming.serverAbrStreamingUrl || adaptive.length) {
+    throw new ProviderError('SITE_SABR_ONLY', 'YouTube 当前会话只提供 SABR 分片流，没有可直接保存的标准 HLS/自适应地址。扩展不会绕过机器人校验或破解专有协议，因此未创建下载任务。');
+  }
+  throw new ProviderError('SITE_NO_STREAM', 'YouTube 页面没有提供可保存的媒体流。');
+}
+
 async function resolveYouTube(pageUrl, { signal } = {}) {
   const parsed = parseYouTubeVideoId(pageUrl);
   if (!parsed) throw new ProviderError('SITE_UNSUPPORTED_URL', '无法识别这个 YouTube 视频地址。');
@@ -396,10 +506,34 @@ async function resolveYouTube(pageUrl, { signal } = {}) {
     if (status === 'CONTENT_CHECK_REQUIRED') throw new ProviderError('SITE_RESTRICTED', '这个 YouTube 视频要求年龄或内容确认；扩展不会绕过该限制。');
     throw new ProviderError('SITE_NOT_PLAYABLE', `YouTube 无法播放这个视频${reason ? `：${reason}` : ''}。`);
   }
-  // Product/store-policy decision: YouTube pages never produce a candidate or a
-  // download task. Keep only the honest refusal notice (specific when the page
-  // status already tells us why playback is blocked).
-  throw new ProviderError('SITE_YOUTUBE_UNSUPPORTED', '当前版本不提供 YouTube 视频下载（即使页面给出标准 HLS 或无签名直连地址也不会创建候选或任务）。扩展只保留边界说明，不绕过登录、机器人校验、签名或访问控制。');
+  const details = player.videoDetails || {};
+  const thumbnails = Array.isArray(details.thumbnail?.thumbnails) ? details.thumbnail.thumbnails : [];
+  const poster = normalizePoster(thumbnails.length ? thumbnails[thumbnails.length - 1]?.url : '');
+  const title = cleanTitle(details.title, 'YouTube 视频');
+  const duration = Number(details.lengthSeconds) > 0 ? Number(details.lengthSeconds) : null;
+
+  const streaming = player.streamingData || {};
+  const hlsUrl = normalizeHttpUrl(streaming.hlsManifestUrl);
+  if (hlsUrl) {
+    const candidate = {
+      // The canonical page is the durable identity. hlsManifestUrl is a
+      // short-lived locator returned by the page; it is handed to the engine
+      // only for the current inspection/execution and never persisted.
+      url: parsed.canonical, kind: MEDIA_KIND.HLS, source: 'site', provider: 'youtube',
+      title, poster, duration, width: null, height: null, mimeType: 'application/vnd.apple.mpegurl',
+      size: null, fileName: '', isCurrent: false, pageUrl: parsed.canonical,
+    };
+    return { ok: true, provider: 'youtube', candidate, plan: null, mediaUrl: hlsUrl };
+  }
+  const plan = buildYoutubePlan(player);
+  const topVideo = [...plan.video].sort((a, b) => b.height - a.height)[0];
+  const candidate = {
+    url: parsed.canonical, kind: MEDIA_KIND.DASH, source: 'site', provider: 'youtube',
+    title, poster, duration: plan.duration || duration,
+    width: topVideo?.width || null, height: topVideo?.height || null,
+    mimeType: '', size: null, fileName: '', isCurrent: false, pageUrl: parsed.canonical,
+  };
+  return { ok: true, provider: 'youtube', candidate, plan, mediaUrl: parsed.canonical };
 }
 
 export async function resolveProviderPage(pageUrl, options = {}) {

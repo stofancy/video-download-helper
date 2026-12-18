@@ -106,9 +106,9 @@
         <section class="card" aria-labelledby="boundary-title">
           <p class="kicker">诚实边界</p><h2 id="boundary-title">能做什么，不做什么</h2>
           <ul class="boundary-list">
-            <li><strong class="ok">支持</strong><span>直链 MP4 / WebM / MOV / M4A 等公开文件；常见 HLS 点播（MPEG-TS 或 fMP4，包含标准 AES-128 加密）；单 Period 的点播 DASH（H.264 / AAC 等 MP4 可封装的编码）；Bilibili 公开普通投稿（读取当前会话公开的 DASH 画质并本机合并）。YouTube 不提供下载（即使页面给出标准 HLS 或无签名直连地址也不会创建候选或任务），只展示不支持的边界说明。</span></li>
-            <li><strong class="no">不绕过</strong><span>DRM / Widevine / FairPlay 等版权保护、付费墙、登录或地区限制；不破解 YouTube 等站点的专有签名、不生成假 PO Token、不绕过机器人验证。YouTube 不提供下载成功路径；Bilibili 番剧/付费/充电专属/试看内容都不会生成假候选或任务。</span></li>
-            <li><strong class="warn">限制</strong><span>直播流、多 Period DASH、仅以 blob: 且没有可读清单的视频无法保存；Bilibili 适配依赖公开接口，接口或权限变化可能失败；付费/充电专属/试看内容会被明确拒绝。HLS/DASH 合并需要占用本机内存，超长视频请先用小片段验证。</span></li>
+            <li><strong class="ok">支持</strong><span>直链 MP4 / WebM / MOV / M4A 等公开文件；常见 HLS 点播（MPEG-TS 或 fMP4，包含标准 AES-128 加密）；单 Period 的点播 DASH（H.264 / AAC 等 MP4 可封装的编码）；Bilibili 公开普通投稿（读取当前会话公开的 DASH 画质并本机合并）；YouTube 在当前页面已给出标准 HLS 或无签名直连地址时也走同一本机合并链路（自用，不对商店上架作承诺）。</span></li>
+            <li><strong class="no">不绕过</strong><span>DRM / Widevine / FairPlay 等版权保护、付费墙、登录或地区限制；不破解 YouTube 等站点的专有签名、不生成假 PO Token、不绕过机器人验证。YouTube 的 SABR-only/仅签名/登录/机器人验证会明确拒绝；Bilibili 番剧、DRM 或接口只返回试看片段时不生成假候选或任务。</span></li>
+            <li><strong class="warn">限制</strong><span>直播流、多 Period DASH、仅以 blob: 且没有可读清单的视频无法保存；Bilibili/YouTube 适配依赖公开接口或页面自带数据，接口、页面或权限变化可能失败；接口只返回试看片段或仅签名/SABR 时会明确拒绝。HLS/DASH 合并需要占用本机内存，超长视频请先用小片段验证。</span></li>
           </ul>
         </section>
 
