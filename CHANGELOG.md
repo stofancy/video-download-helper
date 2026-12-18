@@ -13,14 +13,14 @@
 
 ### Changed
 
-- DASH 引擎的 `inspect` / `budget` / `start` 接受后台解析的标准 `plan`，跳过 MPD 拉取并复用既有预算、合并、取消、重试与命名；任务只持久化规范页面 URL 与 `source.provider`，短期签名媒体地址不落盘，重试/Service Worker 重启后重新解析。
+- DASH 引擎的 `inspect` / `budget` / `start` 接受后台解析的标准 `plan`，跳过 MPD 拉取并复用既有预算、合并、取消、重试与命名；站点计划使用稳定轨道键（Bilibili 真实质量 id + 画质/编码族，YouTube `itag`）而非数组下标，任务只持久化规范页面 URL 与 `source.provider`，短期签名媒体地址（含 YouTube HLS 清单地址）不落盘，重试/Service Worker 重启后重新解析；找不到原轨道时要求重选而不是静默换档。
 - 通用网络与 DOM 候选继续过滤 `googlevideo.com`，避免把 YouTube 分片或预览地址误报为可保存直链。
 - README、PRODUCT、ARCHITECTURE、PRIVACY、ROADMAP、TEST_REPORT、设置页权限与边界说明同步更新。
 
 ### Tests
 
-- 新增 `tests/e2e/site-adapters.mjs`（真实 Chrome 5/5）：Bilibili 公开 DASH 解析、两档画质、DNR Referer、主镜像 503 回退、360p 精确下载与悬浮按钮 480p，产物经 ffprobe 验证；YouTube HLS、无签名自适应、渐进式 MP4 三条成功路径；SABR-only、仅签名、机器人验证三条拒绝路径。
-- 实际消融（临时扩展副本）：去掉站点解析层 → 2 条目标用例因无候选失败；去掉 Referer 规则 → Bilibili 因 CDN 403 失败；去掉备用 URL 轮换 → Bilibili 因主镜像 503 失败；完整实现 5/5。
+- 新增 `tests/e2e/site-adapters.mjs`（真实 Chrome 7/7）：Bilibili 公开 DASH 解析、两档画质、DNR Referer、主镜像 503 回退、360p 精确下载，产物经 ffprobe 验证；接口重排后重试仍按稳定轨道键保存原 360p；YouTube HLS、无签名自适应、渐进式 MP4 三条成功路径；HLS 清单令牌过期后重试重新解析且短期地址不落盘；SABR-only、仅签名、机器人验证三条拒绝路径。
+- 实际消融（临时扩展副本）：去掉站点解析层 → 2 条目标用例因无候选失败；去掉 Referer 规则 → Bilibili 因 CDN 403 失败；去掉备用 URL 轮换 → Bilibili 因主镜像 503 失败；完整实现 7/7。
 - 真实公网探测：Bilibili 公开投稿 360p 完整下载成功（14,715,748 字节，ffprobe H.264 640×360 + AAC，212.31 s）；真实 YouTube 本环境返回机器人验证，确认 0 候选 / 0 任务 + 明确提示。
 
 ## [1.1.5] - 2026-12-18

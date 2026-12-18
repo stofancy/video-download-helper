@@ -47,7 +47,7 @@
 
 1. 新模块 `extension/src/background/providers.js`：识别页面、调用公开播放接口/解析页面播放数据、生成候选与 `plan`；Bilibili 同时安装会话 Referer 规则。
 2. `tab-registry.js`：按页面缓存解析结果，把站点候选与不透明 `<video>` 的 `contextId` 关联，任务侧可取回未过期计划；支持取消隐藏、重新扫描。
-3. `service-worker.js` + `job-store.js`：任务保留 `source.provider`；检查、预算、开始任务时把 `plan` 传给 offscreen；重试从规范页面 URL 重新解析，不持久化短期签名 URL。
+3. `service-worker.js` + `job-store.js`：任务保留 `source.provider` 与规范页面 URL；检查、预算、开始任务时把最新解析的 `plan` / HLS 清单地址传给 offscreen；重试从规范页面 URL 重新解析，不持久化短期签名 URL。站点轨道使用稳定键（Bilibili 真实质量 id + 画质/编码族，YouTube `itag`）代替数组下标；重排后仍能匹配原轨道，找不到时要求重选。
 4. `engine.js`：`inspect/budget/convertDash` 接受可选 `plan`（跳过 MPD 拉取）；单文件 Representation 使用备用 URL 列表按次轮换重试。其余 HLS 合并、MP4 封装、进度、取消、Blob 交接完全不动。
 
 ## 4. 实现后的数据流
@@ -90,26 +90,28 @@ engine.js（现有转换器）
 | **去掉站点解析层**（退回纯通用嗅探） | `tab-registry.js` 中站点解析结果固定为 `null` | Bilibili、YouTube HLS 两条用例均失败：等待候选卡片超时（0/2 通过） | 通用嗅探不能替代公开播放信息解析；站点层是必要的 |
 | **去掉 Bilibili Referer 规则** | `installBilibiliRefererRules` 立即返回 0 | Bilibili 用例失败：媒体服务器返回 403 → 任务 `PART_HTTP` | 会话 DNR 规则是真实 CDN 取流的必要组成，不是装饰 |
 | **去掉备用 URL 轮换** | `fetchResourceWithRetry` 只保留第一个 URL | Bilibili 用例失败：主镜像 503 → 任务 `PART_HTTP` | 镜像回退是真实可用性的必要组成 |
-| **完整实现（无改动）** | 无 | 站点 E2E **5/5 通过**：Bilibili 360p 精确选择 + 悬浮按钮 480p；YouTube HLS、自适应直连、渐进式 MP4；SABR/签名/机器人三种诚实拒绝 | 站点解析 + 现有引擎 + DNR + 回退的组合成立 |
+| **完整实现（无改动）** | 无 | 站点 E2E **7/7 通过**：Bilibili 360p 精确选择与接口重排后的稳定键重试；YouTube HLS、自适应直连、渐进式 MP4、清单令牌过期后的重解析重试；SABR/签名/机器人三种诚实拒绝 | 站点解析 + 稳定轨道身份 + 现有引擎 + DNR + 回退的组合成立 |
 | **YouTube 去掉诚实拒绝**（分析） | 若把 SABR-only 响应当作普通候选，要么需要实现被拒绝的私有 SABR/签名客户端，要么只能展示一个检查/下载必败的假候选 | 诚实边界 E2E 明确要求候选数 0、任务数 0 且出现真实原因；当前实现通过 | 拒绝路径和成功路径一样是产品能力，不能用假按钮掩盖 |
 
 ### 计划层面的消融结论
 
 - **不需要**第二个下载引擎、第二个合并器、外部服务或站点专用任务类型：一个 `DashPlan` / 现有 HLS 路径覆盖了 Bilibili DASH 与 YouTube 的 HLS/自适应/渐进三种标准形态。
 - **必须保留**站点解析层、B 站 Referer 会话规则、主备 CDN 回退、以及 YouTube 的能力检查与诚实拒绝。
-- 其余设置（预算、取消、重试、命名、悬浮按钮）沿用既有机制；E2E 已验证 Bilibili 悬浮按钮与选择画质走通，预算/取消/重试属于同一计划与任务路径。
+- 其余设置（预算、取消、重试、命名、悬浮按钮）沿用既有机制；E2E 已验证 Bilibili 悬浮按钮与选择画质走通、稳定轨道键在接口重排后的重试，以及 YouTube HLS 短期地址不落盘且过期后重新解析；预算/取消/重试属于同一计划与任务路径。
 
 ## 6. 验证证据
 
 ### 6.1 本地合成真实 Chrome E2E（确定性，纳入 `npm test`）
 
-`tests/e2e/site-adapters.mjs` 共 5 条：
+`tests/e2e/site-adapters.mjs` 共 7 条：
 
 1. Bilibili 公开 `playurl` DASH：只列 2 个去重后的可用画质（480p/360p，同分辨率优先 H.264，不列 HEVC/AV1 重复项）；选择 360p 只请求 360p 视频与最佳 AAC 音频；主镜像失败后由备份镜像成功；所有 CDN 请求带 B 站 Referer；ffprobe 输出 640×360、H.264+AAC、约 3 s；不透明 blob 视频上的悬浮按钮自动选 480p 并完成。
-2. YouTube HLS：从页面自带 `playerResponse.hlsManifestUrl` 生成 HLS 候选，复用现有 HLS 检查/合并，输出可播放 MP4。
-3. YouTube 自适应：`adaptiveFormats` 中无签名的 H.264 + AAC 直接 URL 生成 DASH 单文件计划，合并并输出可播放 MP4。
-4. YouTube 渐进式：`formats` 中无签名的完整 MP4 生成计划，通过既有内嵌音轨分支保留音画轨，输出可播放 MP4。
-5. YouTube 诚实边界：SABR-only、仅 `signatureCipher`、机器人校验三个页面均 0 候选、0 任务，并展示对应原因。
+2. Bilibili 稳定轨道身份与重试：首次 360p 分片返回 503 使任务失败；随后 `playurl` 交换 360p/480p 顺序并恢复 CDN，重新扫描使站点计划缓存失效后重试。断言变体 ID 使用稳定键、任务只存规范页面 URL，重试只请求 360p 分片且 ffprobe 为 640×360。
+3. YouTube HLS：从页面自带 `playerResponse.hlsManifestUrl` 生成 HLS 候选，复用现有 HLS 检查/合并，输出可播放 MP4。
+4. YouTube HLS 短期地址不落盘与过期重试：任务记录不含清单路径/令牌；服务端切换令牌后重新扫描并重试，旧令牌被拒绝，重试重新解析新清单并输出可播放文件。
+5. YouTube 自适应：`adaptiveFormats` 中无签名的 H.264 + AAC 直接 URL 生成 DASH 单文件计划，合并并输出可播放 MP4。
+6. YouTube 渐进式：`formats` 中无签名的完整 MP4 生成计划，通过既有内嵌音轨分支保留音画轨，输出可播放 MP4。
+7. YouTube 诚实边界：SABR-only、仅 `signatureCipher`、机器人校验三个页面均 0 候选、0 任务，并展示对应原因。
 
 ### 6.2 真实公网探测（非确定性，不计入自动化门禁）
 
@@ -123,7 +125,7 @@ engine.js（现有转换器）
 ## 7. 复现
 
 ```bash
-# 站点适配 5 条（真实 Chrome，本地夹具）
+# 站点适配 7 条（真实 Chrome，本地夹具）
 node tests/e2e/site-adapters.mjs
 
 # 完整 E2E（含原有 13 条核心 + 站点适配 + 恢复/预算/手势等）

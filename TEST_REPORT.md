@@ -15,7 +15,7 @@
 | Service Worker 重启恢复（故障注入） | `node tests/e2e/recovery.mjs` | **通过**：成品 Blob 就绪且尚未交给 Chrome 时强制停止 worker；新 worker 接管同一 Blob 并完成保存，恰好 1 个可播放文件；同时断言活动期间工具栏图标真实显示百分比角标与动态 tooltip |
 | X 多视频归属 + 独立缩略图 + 覆盖层上的悬浮按钮（合成 x.com 源） | `node tests/e2e/x-attribution.mjs` | **通过**：3 条 blob video + 3 条 HLS 请求分别归属到各自 @handle、正文与各自 poster（非共享 logo）；每个 video 上有拦截指针的透明层，先断言 `elementFromPoint` 命中覆盖层，再以真实指针坐标悬停并点击第二条视频的悬浮按钮，创建任务只指向第二条推文的流；focused permalink 视频在 article 外仍正确归属 @solo_dev |
 | X 延迟到达的 HLS 映射（悬停早于清单） | `node tests/e2e/x-attribution.mjs` 延迟子场景 | **通过**：首次指针在覆盖层上悬停时无 HLS，断言不显示假按钮；1.5s 后页面才请求清单，不移动鼠标等待静默重试显现按钮，真实点击创建对应 @late_dev HLS 任务。v1.1.4 的持久 false 缓存会永久隐藏，v1.1.5 修复 |
-| Bilibili / YouTube 站点适配（合成真实站点页面、本地媒体服务器） | `node tests/e2e/site-adapters.mjs` | **5 / 5 通过**：Bilibili 公开 playurl DASH 解析、两档画质、会话 Referer 规则、主镜像 503 回退备份镜像、360p 精确选择与悬浮按钮 480p、ffprobe；YouTube HLS / 无签名自适应 / 渐进式 MP4 三条成功路径；SABR-only / 仅签名 / 机器人校验三条拒绝路径（0 候选、0 任务、具体原因） |
+| Bilibili / YouTube 站点适配（合成真实站点页面、本地媒体服务器） | `node tests/e2e/site-adapters.mjs` | **7 / 7 通过**：Bilibili 公开 playurl DASH 解析、两档画质、会话 Referer 规则、主镜像 503 回退备份镜像、360p 精确选择、ffprobe；接口重排后重试仍按稳定轨道键保存 360p；YouTube HLS / 无签名自适应 / 渐进式 MP4 三条成功路径；HLS 清单令牌过期后重试重新解析且短期地址不落盘；SABR-only / 仅签名 / 机器人校验三条拒绝路径（0 候选、0 任务、具体原因） |
 | 打开文件用户手势 | `node tests/e2e/open-file.mjs` | **通过**：真实点击完成的「打开文件」，popup realm 记录 `chrome.downloads.open(savedDownloadId)` 且 `navigator.userActivation.isActive===true`；无错误 toast |
 | 超大 HLS 预算拦截 + 失败反馈 + 覆盖后重试 | `node tests/e2e/budget-guard.mjs` | **通过**：真实页面声明 4 Gbps × 3 s；默认 1 GB 时任务 `failed/SIZE_BUDGET_EXCEEDED`，工具栏红色 `!`，打开 popup 后清除；**0 个 `.ts` 请求、0 个文件**。通过真实 options 表单改为不限制并重试，下载分片并落盘 1 个可播放 H.264+AAC/640×360/3 s MP4 |
 | 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播；Bilibili 公开投稿 360p 完整下载并 ffprobe 验证；YouTube 真实页面触发机器人验证时确认 0 候选 / 0 任务 + 明确拒绝提示 |
@@ -168,14 +168,16 @@ E2E 的 `/late_dev/status/54321` 页面先只生成 blob video，1.5 秒后才 `
 
 `open-file.mjs` 在真实完成下载后读取 `chrome.action.getBadgeText/getTitle`，断言绿色 `✓`/颜色与已保存文案；`budget-guard.mjs` 在真实超预算失败后断言红色 `!`、失败标题与颜色，打开 popup 后清除。这样成功和失败两条终态反馈都由真实 Chrome 的端到端路径验收。
 
-### 3.10 Bilibili 与 YouTube 站点适配（Unreleased，真实 Chrome E2E 5/5）
+### 3.10 Bilibili 与 YouTube 站点适配（Unreleased，真实 Chrome E2E 7/7）
 
 `tests/e2e/site-adapters.mjs` 使用 Playwright 路由提供规范 `bilibili.com` / `youtube.com` 页面与公开 API/`ytInitialPlayerResponse` JSON；媒体字节由测试内本地 HTTP 服务器提供，因为 offscreen 引擎发出的请求不经 Playwright 路由。没有请求发往真实站点。
 
 | 场景 | 验证内容与独立证据 | 结果 |
 | --- | --- | --- |
 | Bilibili 公开 DASH 适配 | 公有 `view` + `playurl` 夹具返回 360p/480p 的 H.264/HEVC/AV1 与两档 AAC；弹窗只列去重后的 480p/360p 且显示 `H.264 + AAC`（同分辨率保留 H.264）；选择 360p 后只请求 360p 视频与最佳 AAC 音频；媒体服务器**强制要求** `Referer: https://www.bilibili.com/`，主镜像 `/mirror-fail/` 返回 503、备份 `/mirror-ok/` 才返回真实 fMP4；全部 CDN 请求带 DNR 会话规则添加的 Referer；输出经 ffprobe：H.264 640×360 + AAC、约 3 s；随后真实悬停不透明 blob `<video>` 并点击悬浮按钮，自动保存 480p 并再次通过 ffprobe | ✅ |
+| Bilibili 稳定轨道身份与重试 | 独立 `BV1STABLE01` 夹具先让 360p 分片返回 503 使任务失败；随后 `playurl` 交换 360p/480p 返回顺序并恢复 CDN，点击 popup 重新扫描使站点计划缓存失效后重试。断言变体 ID 为 `dash:bili:16:640x360:avc` / `dash:bili:32:852x480:avc`，失败任务 `source.url` 是规范页面，重试只请求 `/flaky-ok/h264-360.m4s` 且 ffprobe 为 640×360（旧数组下标实现会错取重排后的 480p） | ✅ |
 | YouTube HLS | 页面内联 `var ytInitialPlayerResponse = {…hlsManifestUrl}`，从候选/画质到真实 HLS 转封装；弹窗列出 2 档画质，选择 `hls:1`（360p）下载并输出 ffprobe H.264 640×360 + AAC、约 3 s；保存完成文件名来自 `videoDetails.title` | ✅ |
+| YouTube HLS 短期地址不落盘与过期重试 | `YTHLSRETRY1` 的 `hlsManifestUrl` 带 `token=first`；完成任务后断言任务记录与 `chrome.storage.local` 均只有规范页面 `https://www.youtube.com/watch?v=YTHLSRETRY1`，不含清单路径或令牌。随后把服务端令牌切为 `second`、重新扫描并重试：CDN 拒绝旧令牌，重试请求带 `?token=second` 的新清单并再次产出 ffprobe 可播放文件 | ✅ |
 | YouTube 自适应直连 | `adaptiveFormats` 提供无签名 AVC 360p 与 AAC 直接 URL（另含 AV1/Opus 干扰项）；弹窗显示 360p `H.264 + AAC`；本机下载两条轨并合并；ffprobe 单视频轨 H.264 640×360 + 单音频轨 AAC、约 3 s；任务 `source.provider=youtube` | ✅ |
 | YouTube 渐进式 MP4 | `formats` 提供无签名、内嵌音轨的完整 MP4 直接 URL；走同一 DASH 计划的单文件 + 内嵌音轨分支，输出 ffprobe 单视频轨 H.264 640×360 + 单音频轨 AAC、约 3 s | ✅ |
 | YouTube 诚实拒绝 | 三个合成页面：SABR-only（只有 `serverAbrStreamingUrl` 与无 URL 的格式元数据）、仅 `signatureCipher`、`LOGIN_REQUIRED` 机器人验证。逐个断言候选卡 0、无对应任务、空状态展示对应原因（`SABR` / `签名` / `机器人`）且说明不会绕过 | ✅ |

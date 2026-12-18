@@ -142,7 +142,7 @@
 - **X 多视频归属与悬浮按钮（隔离合成页面）**：在本地 x.com 源下模拟三条带 blob video 的推文与三条 HLS 请求，扩展三张卡片分别显示各自的 @handle、正文与独立缩略图；每个 video 上还覆盖透明点击层，断言真实指针命中覆盖层而非 video 时，第二条视频的悬浮按钮仍出现，点击只创建指向第二条推文流的任务。
 - **打开已保存文件的手势回归**：真实点击 popup 的「打开文件」，在 popup 自身 JS realm 断言 `chrome.downloads.open(downloadId)` 在用户激活仍为 active 时被调用；防止再次退化到要求手势的 service worker 调用。
 - **真实 Chrome 保存位置检查**：绕过测试框架的下载拦截，确认文件实际写入 `Downloads/Video Download Helper/山野与落日 · 第一集.mp4`。
-- **Bilibili / YouTube 站点适配（真实 Chrome E2E 5/5）**：Bilibili 公开 playurl DASH 解析、两档画质、H.264/AAC 选择、模拟 CDN 强制 Referer 的会话 DNR 规则、主镜像 503 后备用镜像回退、360p 精确下载、悬浮按钮自动 480p，产物经 ffprobe 验证；YouTube 的 HLS、无签名自适应、渐进式 MP4 三条成功路径，以及 SABR-only、仅签名、机器人校验三条诚实拒绝路径（0 候选、0 任务、显示具体原因）。真实公网还完成了一次 Bilibili 公开视频 360p 全量下载（14.7 MB，H.264 640×360 + AAC，212.3 s）；真实 YouTube 在本环境返回机器人验证，已验证扩展拒绝且不创建任务（不代表真实 YouTube 成功下载）。
+- **Bilibili / YouTube 站点适配（真实 Chrome E2E 7/7）**：Bilibili 公开 playurl DASH 解析、两档画质、H.264/AAC 选择、模拟 CDN 强制 Referer 的会话 DNR 规则、主镜像 503 后备用镜像回退、360p 精确下载，产物经 ffprobe 验证；接口交换 360p/480p 顺序后重试仍按稳定轨道键保存原 360p（`dash:bili:16:640x360:avc`），不按数组下标误取 480p。YouTube 的 HLS、无签名自适应、渐进式 MP4 三条成功路径，以及 SABR-only、仅签名、机器人校验三条诚实拒绝路径（0 候选、0 任务、显示具体原因）；任务只落盘规范页面 URL，合成清单令牌过期后重试会重新解析到新地址而不继续使用旧令牌。真实公网还完成了一次 Bilibili 公开视频 360p 全量下载（14.7 MB，H.264 640×360 + AAC，212.3 s）；真实 YouTube 在本环境返回机器人验证，已验证扩展拒绝且不创建任务（不代表真实 YouTube 成功下载）。
 - **Windows 真实安装后冒烟（额外、不计入 13 条）**：在独立 Windows Chrome for Testing 159 配置中加载扩展，`chrome://extensions` 状态为 ENABLED / UNPACKED，0 个 manifest/runtime 错误；通过真实 popup 页面与悬浮按钮完成直链、HLS 180p、DASH 分离轨保存，三个落盘文件均由 ffprobe 验证为 H.264 + AAC。`npm run test:installed` 可对已启动、已装扩展的 Chrome 复跑（环境变量见脚本头注释）。
 - **真实网络探测（非确定性、不计入 13 条）**：Mux 5 档 HLS 主清单（最高 1080p，634.6 s）与 Akamai 10 档 DASH（最高 2160p，634.6 s）均正确读取；从 Mux `test_001` 公开测试流下载最低档 416×234、510 s，得到 9,184,931 字节的 H.264 + AAC MP4。
 
@@ -155,7 +155,7 @@
 ```bash
 npm install                 # devDependencies: playwright-core, mediabunny
 npm test                    # 仅真实 Chrome E2E（= npm run test:e2e）
-npm run test:e2e            # 13 条核心路径 + 文件名/保存位置 + SW 恢复 + X 归属 + 5 条 Bilibili/YouTube 适配 + 打开文件手势 + 超大流预算保护
+npm run test:e2e            # 13 条核心路径 + 文件名/保存位置 + SW 恢复 + X 归属 + 7 条 Bilibili/YouTube 适配 + 打开文件手势 + 超大流预算保护
 npm run build               # 校验并生成 dist/ 的 Chrome 扩展包与源码包
 ```
 
