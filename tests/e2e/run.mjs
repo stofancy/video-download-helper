@@ -69,6 +69,7 @@ test('直链页面：悬浮按钮、真实下载、正确命名并可播放', { 
   await waitForBadge(sw, tabId, '1');
   await page.locator('#hero').hover({ position: { x: 300, y: 120 } });
   await waitFor(async () => await page.locator('.vdh-save').isVisible(), { label: '悬浮保存按钮显现' });
+  assert.equal(await page.locator('.vdh-quality').isVisible(), false, '直链浮窗不应显示无意义的清晰度选择');
   await page.screenshot({ path: path.join(SHOTS, 'overlay-hover.png'), timeout: 10_000 });
   const before = idsOf(await getJobs(sw));
   await page.locator('.vdh-save').click({ force: true });

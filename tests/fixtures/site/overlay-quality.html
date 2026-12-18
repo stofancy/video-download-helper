@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>浮窗清晰度选择 · HLS 双画质</title>
+<link rel="icon" href="data:,">
+<style>body{margin:0;background:#111;color:#f8fafc;font-family:system-ui,sans-serif}main{padding:24px}h1{font-size:20px;margin:0 0 14px}video{display:block;width:640px;height:360px;background:#222}</style>
+</head><body><main><h1>浮窗清晰度选择 · HLS 双画质</h1><video id="hero" muted playsinline controls></video></main>
+<script>
+const v=document.getElementById('hero');v.muted=true;v.src=URL.createObjectURL(new Blob([new Uint8Array([0,0,0,16,102,116,121,112])],{type:'video/mp4'}));
+fetch('/media/hls/master.m3u8',{cache:'no-store'}).then(r=>r.text()).then(async text=>{
+  const children=[...text.matchAll(/^(?!#)(.+stream\.m3u8)\s*$/gm)].map(m=>m[1].trim());
+  for(const child of children){ await fetch('/media/hls/'+child,{cache:'no-store'}).then(r=>r.text()); }
+  document.documentElement.dataset.fixtureReady='overlay-quality';
+}).catch(()=>{});
+</script></body></html>

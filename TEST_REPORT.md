@@ -16,6 +16,7 @@
 | X 多视频归属 + 独立缩略图 + 覆盖层上的悬浮按钮（合成 x.com 源） | `node tests/e2e/x-attribution.mjs` | **通过**：3 条 blob video + 3 条 HLS 请求分别归属到各自 @handle、正文与各自 poster（非共享 logo）；每个 video 上有拦截指针的透明层，先断言 `elementFromPoint` 命中覆盖层，再以真实指针坐标悬停并点击第二条视频的悬浮按钮，创建任务只指向第二条推文的流；focused permalink 视频在 article 外仍正确归属 @solo_dev |
 | X 延迟到达的 HLS 映射（悬停早于清单） | `node tests/e2e/x-attribution.mjs` 延迟子场景 | **通过**：首次指针在覆盖层上悬停时无 HLS，断言不显示假按钮；1.5s 后页面才请求清单，不移动鼠标等待静默重试显现按钮，真实点击创建对应 @late_dev HLS 任务。v1.1.4 的持久 false 缓存会永久隐藏，v1.1.5 修复 |
 | Bilibili / YouTube 条件适配与边界（合成真实站点页面、本地媒体服务器） | `node tests/e2e/site-adapters.mjs` | **9 / 9 通过**：Bilibili 公开 DASH、DNR 限扩展且清理、Range 206、稳定键重试、试看拒绝、付费/充电标记但当前会话完整流可保存；YouTube HLS/自适应/渐进式成功与令牌过期重试、SABR/仅签名/机器人 0 候选/0 任务/0 媒体请求 |
+| 视频浮窗清晰度选择 | `node tests/e2e/overlay-quality.mjs` | **通过**：悬停只显示“最高/最小”占位且无新增探测请求；仅聚焦/移入/按下控件才加载选项；默认尊重 best/smallest 设置；显式选 180p 只下载低档；HTTP HLS 清单源按需加载；首次探测 503 后占位保留、服务恢复后重新聚焦可重试并保存成功 |
 | 打开文件用户手势 | `node tests/e2e/open-file.mjs` | **通过**：真实点击完成的「打开文件」，popup realm 记录 `chrome.downloads.open(savedDownloadId)` 且 `navigator.userActivation.isActive===true`；无错误 toast |
 | 超大 HLS 预算拦截 + 失败反馈 + 覆盖后重试 | `node tests/e2e/budget-guard.mjs` | **通过**：真实页面声明 4 Gbps × 3 s；默认 1 GB 时任务 `failed/SIZE_BUDGET_EXCEEDED`，工具栏红色 `!`，打开 popup 后清除；**0 个 `.ts` 请求、0 个文件**。通过真实 options 表单改为不限制并重试，下载分片并落盘 1 个可播放 H.264+AAC/640×360/3 s MP4 |
 | 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播；Bilibili 公开投稿 360p 完整下载并 ffprobe 验证；YouTube 真实页面触发机器人验证时确认 0 候选 / 0 任务 + 明确拒绝提示 |
@@ -187,6 +188,20 @@ E2E 的 `/late_dev/status/54321` 页面先只生成 blob video，1.5 秒后才 `
 **定位说明**：本项目个人自用、不打算上架 Chrome Web Store；因此保留页面已公开标准流时的 YouTube 条件保存路径（不破解签名/机器人验证/SABR），不把商店上架政策当作功能裁剪依据。仍需诚实标注：真实 YouTube 公网成功下载尚未验证，SABR-only/仅签名/机器人验证会拒绝；Bilibili 付费/充电标记不拦截当前会话返回的完整正片，但仅试看片段、DRM、登录/地区限制不绕过。
 
 **消融实验（临时扩展副本，不进入生产构建；历史记录）**：把 `tab-registry` 的站点结果固定为 `null` 后，Bilibili 与 YouTube HLS 用例均因无候选失败；让 `installBilibiliRefererRules` 立即返回 0 后，Bilibili 用例因 CDN 403 失败为 `PART_HTTP`；让 `fetchResourceWithRetry` 只使用第一个 URL 后，Bilibili 用例因主镜像 503 失败为 `PART_HTTP`。当前完整实现对应 9/9；问题定义、方案比较和命令见 [`docs/SITE-SUPPORT.md`](docs/SITE-SUPPORT.md)。
+
+### 3.11 视频浮窗清晰度选择（Unreleased，真实 Chrome E2E）
+
+`tests/e2e/overlay-quality.mjs` 使用本地 `overlay-quality.html`（blob `<video>` + 真实两档 HLS 请求）、`overlay-http-hls.html`（`<video src>` 直接指向 HTTP HLS 清单）与真实 Chrome 扩展，覆盖：
+
+1. **仅悬停不探测**：默认偏好 best 时悬停视频，按钮旁只显示“最高”占位（输入值为空）；等待 650ms 断言服务器请求数不变，未触发清单/密钥/分片探测。聚焦清晰度控件后加载 `360p/180p`，默认选中 `hls:1`，直接保存产出 640×360 H.264+AAC MP4（`preference=best`）。
+2. **显式选档**：同一 best 偏好的新页面聚焦加载后选择 `180p`（`hls:2`）并保存，ffprobe 为 320×180、文件 <150 KB，且之后不再请求 360p 后续分片。
+3. **未显式选档尊重已保存偏好**：通过真实设置页切到 smallest 后，新页面悬停只显示“最小”占位；不聚焦、不打开控件直接点击保存，任务 `preference=smallest`、最终 `variantId=hls:2`、ffprobe 320×180。
+4. **HTTP 清单源**：`<video src="/media/hls/master.m3u8">` 即时显示保存按钮与占位；后台确认是流；聚焦后才加载 `360p/180p`，选 `hls:2` 保存成功并 ffprobe 320×180。
+5. **临时探测失败可重试**：首次聚焦探测注入 master 503，后台记录 `inspect.ok=false`；占位仍为“最高”、保存按钮保留。清除故障后移出再进入并聚焦同一播放器，重新加载选项（默认 `hls:1`），选 `hls:2` 保存成功。加载选项后 `quickDownload` 携带 `mediaKey`，后台校验 `mediaKey===chosen.url`，映射中途变化返回 `VARIANT_GONE`。
+
+`site-adapters.mjs` 的 Bilibili 浮窗用例同步改为：悬停只出现“最高”占位，聚焦后才加载 `480p/360p` 并默认最高 `480p`，保存任务携带稳定 `dash:bili:32:852x480:avc`。
+
+可访问性/交互：控件位于扩展自己的 open shadow root 内，使用原生 `<select>` 与 `aria-label="下载清晰度"`；指针/焦点移入保持浮窗显示，选择变化不触发保存，只有点击「保存视频」才提交任务。
 
 ## 4. 产物验证口径
 

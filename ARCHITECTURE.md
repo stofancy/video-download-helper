@@ -6,10 +6,10 @@
 ┌──────────────────────────── 网页标签页（任意 http/https） ────────────────────────────┐
 │  <video> / <source>                                                                    │
 │  content.js（隔离世界）── 扫描 DOM / JSON-LD / OG → 页面元数据、标题、封面、直链候选     │
-│  └─ 对每个足够大的可见视频挂悬浮「保存视频」；blob/MSE 先由后台确认可保存流与 contextId     │
+│  └─ 对每个足够大的可见视频挂悬浮「保存视频」；blob/MSE 先由后台确认可保存流与 contextId，流式候选在按钮旁先显示“最高/最小”占位，显式移入/聚焦/按下控件才探测并填充选项（与设置偏好一致） │
 │  title / url / 视频播放器                                                              │
 └───────────────┬───────────────────────────────────────────────▲──────────────────────────┘
-                │ runtime 消息：快照 / 快速下载                  │ 只读网络请求                      │
+                │ runtime 消息：快照 / 可保存确认 / 浮窗清晰度列表 / 快速下载 │ 只读网络请求                      │
                 ▼                                               │                                   │
 ┌────────────────────────────────── MV3 Service Worker ──────────────────────────────────┐
 │  webRequest（只读 onBeforeRequest / onHeadersReceived）→ tab-registry                    │
@@ -46,7 +46,7 @@
 | [`extension/src/shared/mpd.js`](extension/src/shared/mpd.js) | MPD 解析：BaseURL 层级、SegmentTemplate（Number/Timeline）、SegmentList、SegmentBase、ISO 时长/帧率/字节范围、时间线 r=-1 |
 | [`extension/src/shared/format.js`](extension/src/shared/format.js) | 时长/字节/码率/预计大小/本地时间格式化 |
 | [`extension/src/shared/toolbar.js`](extension/src/shared/toolbar.js) | 纯函数：从任务列表汇总工具栏角标/tooltip；活动任务优先、单任务取整、多任务平均、封顶 99% |
-| [`extension/src/content/content.js`](extension/src/content/content.js) | 扫描 `<video>`；提取标题/封面/时长/分辨率/源；向 background 发送快照；注入悬浮按钮与 toast；监听设置变化；不修改播放器 |
+| [`extension/src/content/content.js`](extension/src/content/content.js) | 扫描 `<video>`；提取标题/封面/时长/分辨率/源；向 background 发送快照；注入悬浮按钮、流式清晰度下拉框与 toast；监听设置变化；不修改播放器 |
 | [`extension/src/background/tab-registry.js`](extension/src/background/tab-registry.js) | 每 tab 的临时检测状态（`storage.session` + 内存）；webRequest 只读监听；MIME/Content-Length/Content-Disposition 升级；HLS 主清单探测；DOM 帧合并；候选去重/排序/隐藏 |
 | [`extension/src/background/providers.js`](extension/src/background/providers.js) | 站点薄适配（自用）：Bilibili 公开 view/playurl DASH → 标准 DASH 单文件计划 + 仅扩展请求的会话级 Referer 规则（任务结束清理），仅拒绝实际试看/DRM；YouTube 页面 `playerResponse` → HLS/DASH 条件计划或诚实拒绝；不持久化短期签名 URL |
 | [`extension/src/background/engine-bridge.js`](extension/src/background/engine-bridge.js) | `chrome.offscreen` 创建/复用、ping 握手（30×100ms）、RPC 重试、空闲关闭守卫 |
@@ -104,7 +104,8 @@
 - 页面元数据源：JSON-LD `VideoObject`/`Movie`、OG/Twitter 标签、`document.title`；标题按站点上下文增强（X tweet 文本、YouTube/Bilibili 标题、figure/figcaption）；
 - 以快照哈希去重发送 `content.mediaSnapshot`；监听媒体事件、DOM 变更、定时 2 秒扫描与 popstate；主框架/子框架各自发送，registry 按 `frameId` 存储（最多 10 分钟过期），每帧最多 24 条；
 - 检测到仅 blob/无 HTTP 源的视频 → `opaqueCount`；同时按视觉顺序收集 `opaqueVideos`（稳定 id、作者/正文标题、播放状态），供后台与网络侧 HLS/DASH 候选配对；
-- 悬浮按钮创建在独立 host 的 open shadow root 内（页面 CSS 不泄漏），固定定位到视频矩形；视频可见且 ≥140×80 时：HTTP 直链直接显示；blob/MSE 悬停时通过 `content.canQuickSave(contextId)` 确认后台已有映射，无公开流的 blob-only 随即隐藏；悬停/聚焦显示，280ms 延迟隐藏（指针/焦点移入按钮时保持）；点击阻止冒泡，向 background 提交 `content.quickDownload`（带 contextId），后台只选该视频对应的流，不用页面标题猜测；
+- 悬浮按钮创建在独立 host 的 open shadow root 内（页面 CSS 不泄漏），固定定位到视频矩形；视频可见且 ≥140×80 时：HTTP(S) 播放源保留即时保存按钮，但由后台 `content.canQuickSave(contextId/urls)` 确认它究竟是直链还是 HLS/DASH 清单（内容脚本不按 URL 猜类型）；blob/MSE 悬停时同样先确认已有映射，无公开流的 blob-only 随即隐藏；返回 `{saveable, stream, mediaKey}`；悬停/聚焦显示，280ms 延迟隐藏（指针/焦点移入按钮、清晰度下拉框时保持）；
+- 流式清晰度选择：`canQuickSave` 确认 `stream=true` 后显示按钮与清晰度占位控件（设置偏好 best 显示“最高”，smallest 显示“最小”）。**仅悬停/显示按钮不探测清单**；只有指针移入、聚焦或按下清晰度控件时，内容脚本才发送 `content.quickVariants`（带同一 contextId / URLs），后台解析/复用 `inspectMedia` 缓存（浮窗重试可绕过 12s 失败缓存），把变体按分辨率/码率从高到低映射成紧凑选项（如 `480p`、`360p`，重复档位附编码与 kbps），默认选中与已保存偏好一致的最高/最低档。下拉框在独立 shadow root 内使用原生 `<select>`，选择变更只更新该 `<video>` 对应的 `selectedVariantId`；点击保存时把 `variantId`、加载选项时的 `mediaKey` 随 `content.quickDownload` 发给后台：有 `variantId` 时必须 `mediaKey===chosen.url`（映射变化返回 `VARIANT_GONE`），未显式选档时使用设置偏好 `settings.preferredQuality`。任务携带 `variantLabel` 与真实画质文件名。只有成功探测才写入长期 `variantsKey`；失败清空长期键、保留占位与默认保存入口，仅在用户仍关注且浮窗可见时按 1.5 秒限频重试；用户离开/浮窗隐藏会取消关注，下次显式交互重新探测。**未显式选档时浮窗尊重弹窗的「最佳/最小画质」设置**；
 - 快捷键与设置：`storage.onChanged` 即时开关悬浮按钮；不暂停、不替换视频元素。
 
 ### 3.4 候选合并（`getMergedCandidates`）

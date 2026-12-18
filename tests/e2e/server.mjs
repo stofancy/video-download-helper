@@ -16,6 +16,7 @@ const MIME = {
 export function createFixtureServer() {
   const requests = [];
   const delayRules = new Map();
+  const failRules = new Map();
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     let relativePath = decodeURIComponent(url.pathname);
@@ -25,6 +26,12 @@ export function createFixtureServer() {
     if (relativePath.includes('..')) { res.writeHead(403); res.end('forbidden'); return; }
     const filePath = path.join(baseDir, relativePath);
     requests.push({ method: req.method, path: url.pathname, range: req.headers.range || null, at: Date.now() });
+    for (const [prefix, status] of failRules) {
+      if (url.pathname.startsWith(prefix)) {
+        res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        res.end('injected failure'); return;
+      }
+    }
     if (!filePath.startsWith(baseDir) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
       res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); res.end('not found'); return;
     }
@@ -62,6 +69,8 @@ export function createFixtureServer() {
       resolve({
         port, origin: `http://127.0.0.1:${port}`, requests,
         setDelay(prefix, ms) { if (ms > 0) delayRules.set(prefix, ms); else delayRules.delete(prefix); },
+        setFailure(prefix, status = 503, enabled = true) { if (enabled) failRules.set(prefix, status); else failRules.delete(prefix); },
+        clearFailures() { failRules.clear(); },
         close: () => new Promise((done) => { server.closeAllConnections?.(); server.close(() => done()); }),
       });
     });

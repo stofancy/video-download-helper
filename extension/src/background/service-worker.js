@@ -3,7 +3,7 @@ import {
 } from '../shared/constants.js';
 import { normalizeSettings } from '../shared/settings.js';
 import {
-  chooseExtension, hostnameOf, isValidVariantId, normalizeHttpUrl, variantLabel as makeVariantLabel,
+  chooseExtension, hostnameOf, isValidVariantId, normalizeHttpUrl, sortVariants, variantLabel as makeVariantLabel,
 } from '../shared/media.js';
 import { buildDownloadPath, sanitizeFilename } from '../shared/naming.js';
 import {
@@ -608,47 +608,135 @@ async function retryDownloadJob(jobId) {
   return { ok: true, job };
 }
 
-async function canQuickSave(tab, media) {
-  if (!tab?.id || !normalizeHttpUrl(tab.url)) return { ok: true, saveable: false };
+function isStreamKind(kind) { return kind === MEDIA_KIND.HLS || kind === MEDIA_KIND.DASH; }
+
+function overlayBaseLabel(variant) {
+  const height = Number(variant?.height);
+  if (Number.isFinite(height) && height > 0) {
+    const fps = Number(variant?.fps);
+    return `${Math.round(height)}p${Number.isFinite(fps) && fps > 30 ? `${Math.round(fps)}` : ''}`;
+  }
+  return String(variant?.label || '自适应').trim().slice(0, 24) || '自适应';
+}
+
+function overlayCodecLabel(variant) {
+  const raw = String(variant?.codec || variant?.codecs || '').toLowerCase();
+  if (/avc|h264|h\.264/.test(raw)) return 'H.264';
+  if (/hev|hvc|hevc|h\.265/.test(raw)) return 'HEVC';
+  if (/av01|av1/.test(raw)) return 'AV1';
+  if (/vp0?9/.test(raw)) return 'VP9';
+  return '';
+}
+
+// The overlay selector is intentionally compact: one option per detected
+// variant, highest resolution/bitrate first. Duplicate labels gain codec and
+// bitrate before falling back to an ordinal suffix.
+function overlayVariantOptions(variants = []) {
+  const sorted = sortVariants((variants || []).filter((variant) => variant && !variant.live && !variant.disabled));
+  const baseLabels = sorted.map(overlayBaseLabel);
+  const labelCounts = new Map();
+  for (const label of baseLabels) labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
+  const seen = new Map();
+  return sorted.map((variant, index) => {
+    let label = baseLabels[index];
+    if (labelCounts.get(label) > 1) {
+      const extras = [];
+      const codec = overlayCodecLabel(variant);
+      if (codec) extras.push(codec);
+      const bandwidth = Number(variant.bandwidth ?? variant.bitrate) || 0;
+      if (bandwidth > 0) extras.push(`${Math.round(bandwidth / 1000)} kbps`);
+      if (extras.length) label = `${label} · ${extras.join(' · ')}`;
+    }
+    const occurrence = (seen.get(label) || 0) + 1; seen.set(label, occurrence);
+    if (occurrence > 1) label = `${label} #${occurrence}`;
+    return {
+      id: String(variant.id), label,
+      height: Number(variant.height) || null, width: Number(variant.width) || null,
+      bandwidth: Number(variant.bandwidth ?? variant.bitrate) || 0,
+    };
+  });
+}
+
+async function resolveQuickCandidate(tab, media) {
+  if (!tab?.id || !normalizeHttpUrl(tab.url)) return { error: { code: 'NOT_SUPPORTED', message: '此页面无法检测视频。' } };
   const contextId = typeof media?.contextId === 'string' ? media.contextId.slice(0, 80) : '';
   const urls = Array.isArray(media?.urls) ? media.urls.map(normalizeHttpUrl).filter(Boolean) : [];
   const candidates = await getMergedCandidates(tab.id, { url: tab.url, title: tab.title || '' }, { resolveProvider: true });
-  const saveable = Boolean((contextId && candidates.some((item) => item.contextId === contextId))
-    || urls.some((url) => candidates.some((item) => item.url === url)));
-  return { ok: true, saveable };
-}
-
-async function handleQuickDownload(tab, frameId, media) {
-  if (!tab?.id || !normalizeHttpUrl(tab.url)) return { ok: false, error: { code: 'NOT_SUPPORTED', message: '此页面无法检测视频。' } };
-  const urls = Array.isArray(media?.urls) ? media.urls.map(normalizeHttpUrl).filter(Boolean) : [];
-  const contextId = typeof media?.contextId === 'string' ? media.contextId.slice(0, 80) : '';
-  let candidates = await getMergedCandidates(tab.id, { url: tab.url, title: tab.title || '' }, { resolveProvider: true });
   let chosen = null;
   // Blob/MSE videos have no URL in the DOM. The content script sends the id of
   // the exact element the user clicked; resolve only its attributed stream.
   if (contextId) chosen = candidates.find((item) => item.contextId === contextId) || null;
   for (const url of urls) { if (chosen) break; chosen = candidates.find((item) => item.url === url) || null; }
   if (contextId && !chosen) {
-    return { ok: false, error: media?.blob
+    return { error: media?.blob
       ? { code: 'BLOB_NOT_MAPPED', message: '这个视频目前只暴露 blob: 地址，还没发现可保存的清单。请让它播放几秒再点一次；如果仍失败，说明当前版本无法保存这个流。' }
       : { code: 'VIDEO_NOT_MAPPED', message: '还没把这个视频对应到可保存的流，请让它播放几秒后再点一次。' } };
   }
   if (!chosen && !contextId) {
     const streams = candidates.filter((item) => item.kind === MEDIA_KIND.HLS || item.kind === MEDIA_KIND.DASH);
     if (streams.length === 1) chosen = streams[0];
-    else if (streams.length > 1) return { ok: false, error: { code: 'AMBIGUOUS', message: '此页面有多个视频流，请点击工具栏图标选择。' } };
+    else if (streams.length > 1) return { error: { code: 'AMBIGUOUS', message: '此页面有多个视频流，请点击工具栏图标选择。' } };
   }
   if (!chosen && !contextId) {
     const direct = candidates.filter((item) => item.kind === MEDIA_KIND.DIRECT);
     if (direct.length === 1) chosen = direct[0];
   }
-  if (!chosen) return { ok: false, error: { code: 'NO_MEDIA', message: '还没找到可保存的视频。请先播放几秒，或点击工具栏图标查看。' } };
+  if (!chosen) return { error: { code: 'NO_MEDIA', message: '还没找到可保存的视频。请先播放几秒，或点击工具栏图标查看。' } };
+  return { chosen };
+}
+
+async function canQuickSave(tab, media) {
+  if (!tab?.id || !normalizeHttpUrl(tab.url)) return { ok: true, saveable: false, stream: false, mediaKey: null };
+  const resolved = await resolveQuickCandidate(tab, media);
+  if (resolved.error) return { ok: true, saveable: false, stream: false, mediaKey: null };
+  const chosen = resolved.chosen;
+  return { ok: true, saveable: true, stream: isStreamKind(chosen.kind), mediaKey: chosen.url };
+}
+
+async function handleQuickVariants(tab, media) {
+  const resolved = await resolveQuickCandidate(tab, media);
+  if (resolved.error) return { ok: false, stream: false, variants: [], error: resolved.error };
+  const chosen = resolved.chosen;
+  if (!isStreamKind(chosen.kind)) return { ok: true, stream: false, mediaKey: chosen.url, variants: [] };
+  let inspected = null;
+  // The overlay applies its own short retry cooldown. A previous short-lived
+  // manifest failure must not pin the selector off for the popup's 12s cache.
+  try { inspected = await inspectMedia(tab.id, chosen.url, { retryFailure: true }); }
+  catch (error) { return { ok: false, stream: true, mediaKey: chosen.url, variants: [], error: { code: error?.code || 'INSPECT_FAILED', message: publicErrorMessage(error, '无法读取可用清晰度。') } }; }
+  if (!inspected?.ok) return { ok: false, stream: true, mediaKey: chosen.url, variants: [], error: inspected?.error || { code: 'INSPECT_FAILED', message: '无法读取可用清晰度。' } };
+  const variants = overlayVariantOptions(inspected.variants || []);
+  if (!variants.length) return { ok: false, stream: true, mediaKey: chosen.url, variants: [], error: { code: 'NO_VARIANTS', message: '没有探测到可选清晰度。' } };
+  return { ok: true, stream: true, mediaKey: chosen.url, variants, defaultVariantId: variants[0].id, duration: inspected.duration ?? null };
+}
+
+async function handleQuickDownload(tab, frameId, media) {
+  const resolved = await resolveQuickCandidate(tab, media);
+  if (resolved.error) return { ok: false, error: resolved.error };
+  const chosen = resolved.chosen;
+  let variant = null;
+  const variantId = typeof media?.variantId === 'string' ? media.variantId.slice(0, 180) : '';
+  if (variantId) {
+    if (chosen.kind === MEDIA_KIND.DIRECT) return { ok: false, error: { code: 'NOT_STREAM', message: '直链视频没有可选清晰度。' } };
+    if (!isValidVariantId(chosen.kind, variantId)) return { ok: false, error: { code: 'INVALID_VARIANT', message: '所选清晰度无效，请重新打开视频后再试。' } };
+    const loadedMediaKey = typeof media?.mediaKey === 'string' ? media.mediaKey : '';
+    if (!loadedMediaKey || loadedMediaKey !== chosen.url) {
+      return { ok: false, error: { code: 'VARIANT_GONE', message: '视频映射已变化，请重新打开清晰度列表后再保存。' } };
+    }
+    let inspect = chosen.inspect?.ok ? chosen.inspect : null;
+    if (!inspect) { const cached = await getInspectResult(tab.id, chosen.url); if (cached?.ok) inspect = cached; }
+    variant = (inspect?.variants || []).find((item) => item.id === variantId) || null;
+    if (!variant) return { ok: false, error: { code: 'VARIANT_GONE', message: '所选清晰度已失效，请重新打开视频后再试。' } };
+  }
   const settings = await getSettings();
   const job = await enqueueJob({
     tabId: tab.id, kind: chosen.kind, url: chosen.url, title: chosen.title || tab.title || media?.title || '视频',
     pageUrl: chosen.pageUrl || tab.url, mimeType: chosen.mimeType, fileName: chosen.fileName, size: chosen.size,
     provider: chosen.provider || null,
-    preference: settings.preferredQuality, settings,
+    variantId: variant?.id || null, variantLabel: variant ? makeVariantLabel(variant) : null,
+    qualityShort: variant ? qualityShort(variant, settings.preferredQuality) : undefined,
+    // An untouched overlay placeholder follows the configured popup preference;
+    // an explicit variantId still selects exactly what the user picked.
+    preference: settings.preferredQuality || 'best', settings,
   });
   return { ok: true, job };
 }
@@ -709,6 +797,7 @@ async function handleMessage(message, sender) {
     return { ok: true };
   }
   if (type === 'content.quickDownload') return handleQuickDownload(sender?.tab, sender?.frameId || 0, message.media);
+  if (type === 'content.quickVariants') return handleQuickVariants(sender?.tab, message.media);
   if (type === 'content.canQuickSave') return canQuickSave(sender?.tab, message.media);
   if (type === 'jobs.list') {
     if (toolbarNotice?.type === 'failed') clearToolbarNotice();

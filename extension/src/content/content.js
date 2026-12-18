@@ -5,9 +5,11 @@
   if (!root.chrome?.runtime?.id) return;
 
   const SETTINGS_KEY = 'vdh.settings.v1';
+  const RETRY_MS = 1500;
   const records = new Map();
   let nextVideoId = 1;
   let showOverlay = true;
+  let overlayPreference = 'best';
   let lastSnapshot = '';
   let positionFrame = 0;
   let pointerFrame = 0;
@@ -62,6 +64,7 @@
 
   function applySettings(raw) {
     showOverlay = raw?.showOverlay !== false;
+    overlayPreference = raw?.preferredQuality === 'smallest' ? 'smallest' : 'best';
     for (const record of records.values()) {
       if (!showOverlay) { record.host.classList.remove('visible'); record.host.style.display = 'none'; }
       else updatePosition(record);
@@ -84,12 +87,12 @@
       let record = records.get(video);
       if (!record) { record = createRecord(video); records.set(video, record); }
       const nextSrc = video.currentSrc || video.src || '';
-      if (record.lastSrc !== nextSrc) { resetButton(record); record.lastSrc = nextSrc; }
+      if (record.lastSrc !== nextSrc) { resetMapping(record); record.lastSrc = nextSrc; }
       updatePosition(record);
     }
     for (const [video, record] of records) {
       if (video.isConnected) continue;
-      clearTimeout(record.hideTimer); clearTimeout(record.toastTimer);
+      clearTimeout(record.hideTimer); clearTimeout(record.toastTimer); clearTimeout(record.variantsRetryTimer);
       record.host.remove(); records.delete(video);
     }
     sendSnapshot(false).catch(() => {});
@@ -104,12 +107,16 @@
     (document.body || document.documentElement).appendChild(host);
     const button = shadow.querySelector('.vdh-save');
     const label = button.querySelector('.vdh-label');
+    const qualityWrap = shadow.querySelector('.vdh-quality-wrap');
+    const qualitySelect = shadow.querySelector('.vdh-quality');
     const toast = shadow.querySelector('.vdh-toast');
     const record = {
-      video, host, shadow, button, label, toast, hideTimer: null, toastTimer: null, visible: false,
+      video, host, shadow, button, label, qualityWrap, qualitySelect, toast, hideTimer: null, toastTimer: null, visible: false,
       busy: false, lastSrc: video.currentSrc || video.src || '',
       id: globalThis.crypto?.randomUUID ? crypto.randomUUID() : `vdh-video-${Date.now().toString(36)}-${nextVideoId++}`,
-      canSave: null, checkBusy: false, retryCheckAt: 0, retryTimer: null,
+      canSave: null, stream: null, checkBusy: false, checkRequest: 0, retryCheckAt: 0, retryTimer: null,
+      mediaKey: '', variants: [], variantsKey: '', variantsLoading: false, variantsRetryAt: 0, variantsRetryTimer: null, variantRequest: 0,
+      selectedVariantId: null, variantsWanted: false,
     };
     button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); quickDownload(record); });
     button.addEventListener('pointerdown', (event) => event.stopPropagation());
@@ -119,6 +126,19 @@
     button.addEventListener('mouseleave', () => scheduleHide(record));
     button.addEventListener('focus', () => show(record));
     button.addEventListener('blur', () => scheduleHide(record));
+    qualitySelect.addEventListener('change', () => {
+      record.selectedVariantId = qualitySelect.value || null;
+    });
+    for (const node of [qualitySelect, qualityWrap]) {
+      node.addEventListener('pointerdown', (event) => { event.stopPropagation(); requestOverlayVariants(record); });
+      node.addEventListener('mousedown', (event) => event.stopPropagation());
+      node.addEventListener('click', (event) => event.stopPropagation());
+      node.addEventListener('touchstart', (event) => event.stopPropagation(), { passive: true });
+      node.addEventListener('mouseenter', () => { show(record); requestOverlayVariants(record); });
+      node.addEventListener('mouseleave', () => scheduleHide(record));
+      node.addEventListener('focus', () => { show(record); requestOverlayVariants(record); });
+      node.addEventListener('blur', () => scheduleHide(record));
+    }
     video.addEventListener('mouseenter', () => show(record), { passive: true });
     video.addEventListener('mouseleave', () => scheduleHide(record), { passive: true });
     video.addEventListener('focusin', () => show(record), { passive: true });
@@ -127,26 +147,144 @@
   }
 
   function resetButton(record) {
-    record.busy = false; record.button.disabled = false; record.label.textContent = '保存视频';
-    record.canSave = null; record.retryCheckAt = 0;
+    record.busy = false; record.button.disabled = false; record.qualitySelect.disabled = false;
+    record.label.textContent = '保存视频';
+  }
+
+  function resetMapping(record) {
+    resetButton(record);
+    record.checkRequest += 1;
+    record.canSave = null; record.stream = null; record.checkBusy = false; record.retryCheckAt = 0; record.mediaKey = '';
+    record.variants = []; record.variantsKey = ''; record.variantsLoading = false; record.variantsRetryAt = 0; record.variantRequest += 1;
+    record.selectedVariantId = null; record.variantsWanted = false;
+    renderQuality(record);
     clearTimeout(record.retryTimer); record.retryTimer = null;
+    clearTimeout(record.variantsRetryTimer); record.variantsRetryTimer = null;
+  }
+
+  function renderQuality(record) {
+    const { qualityWrap, qualitySelect, variants } = record;
+    if (!variants.length) {
+      qualitySelect.replaceChildren();
+      record.selectedVariantId = null;
+      // A confirmed stream shows a lightweight placeholder. Variants are only
+      // requested after the user actually moves to / focuses / presses the
+      // quality control (see requestOverlayVariants), not on passive video hover.
+      if (record.canSave === true && record.stream === true && record.mediaKey) {
+        const option = document.createElement('option');
+        option.value = ''; option.textContent = overlayPreference === 'smallest' ? '最小' : '最高';
+        qualitySelect.append(option); qualitySelect.value = '';
+        qualityWrap.hidden = false;
+      } else {
+        qualityWrap.hidden = true;
+        qualitySelect.value = '';
+      }
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const variant of variants) {
+      const option = document.createElement('option');
+      option.value = String(variant.id); option.textContent = String(variant.label || '清晰度');
+      fragment.append(option);
+    }
+    qualitySelect.replaceChildren(fragment);
+    const keep = record.selectedVariantId && variants.some((variant) => String(variant.id) === String(record.selectedVariantId));
+    // Without an explicit choice, respect the user's configured popup preference
+    // (best = first/highest, smallest = last/lowest in server-sorted order).
+    const preferred = overlayPreference === 'smallest' ? variants[variants.length - 1] : variants[0];
+    const selected = keep ? String(record.selectedVariantId) : String(preferred.id);
+    qualitySelect.value = selected; record.selectedVariantId = selected;
+    qualityWrap.hidden = false;
+  }
+
+  function clearOverlayVariants(record) {
+    if (record.variantsRetryTimer) { clearTimeout(record.variantsRetryTimer); record.variantsRetryTimer = null; }
+    record.variants = []; record.variantsKey = ''; record.variantsRetryAt = 0; record.variantsWanted = false;
+    renderQuality(record);
+  }
+
+  function scheduleVariantsRetry(record, key) {
+    if (record.variantsRetryTimer) return;
+    const wait = Math.max(50, record.variantsRetryAt - Date.now());
+    record.variantsRetryTimer = root.setTimeout(() => {
+      record.variantsRetryTimer = null;
+      if (!showOverlay || !record.visible || !record.variantsWanted || record.canSave !== true || record.stream !== true || record.mediaKey !== key) return;
+      loadOverlayVariants(record, key);
+    }, wait);
+  }
+
+  async function loadOverlayVariants(record, mediaKey) {
+    const key = String(mediaKey || '');
+    if (!key || record.canSave !== true || record.stream !== true || record.mediaKey !== key || record.variantsLoading || record.variantsKey === key) return;
+    if (Date.now() < record.variantsRetryAt) {
+      if (record.visible && record.variantsWanted) scheduleVariantsRetry(record, key);
+      return;
+    }
+    record.variantsLoading = true; const requestId = ++record.variantRequest;
+    let failed = false;
+    try {
+      const response = await send({
+        type: 'content.quickVariants',
+        media: { contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), urls: collectVideoSources(record.video).map((item) => item.url) },
+      });
+      if (requestId !== record.variantRequest || record.mediaKey !== key) return;
+      if (response?.ok === true && response.stream === true && Array.isArray(response.variants) && response.variants.length) {
+        if (record.variantsRetryTimer) { clearTimeout(record.variantsRetryTimer); record.variantsRetryTimer = null; }
+        const responseKey = typeof response.mediaKey === 'string' && response.mediaKey ? response.mediaKey : key;
+        // Bind the rendered options to the stream identity reported for this
+        // probe; a later mapping change makes quickDownload's mediaKey check fail.
+        record.mediaKey = responseKey; record.variantsKey = responseKey; record.variantsRetryAt = 0;
+        record.variants = response.variants.slice(0, 24).map((variant) => ({ id: String(variant.id), label: String(variant.label || '清晰度') }));
+      } else {
+        // Transient failures are not a fact about this player: only a successful
+        // probe owns the long-lived key cache. Keep the default save path alive
+        // and retry at a bounded cadence while the overlay is visible.
+        failed = true; record.variants = []; record.variantsKey = '';
+      }
+      renderQuality(record);
+    } catch {
+      if (requestId === record.variantRequest && record.mediaKey === key) {
+        failed = true; record.variants = []; record.variantsKey = ''; renderQuality(record);
+      }
+    } finally {
+      if (requestId === record.variantRequest) {
+        record.variantsLoading = false;
+        if (failed && record.mediaKey === key) {
+          record.variantsRetryAt = Date.now() + RETRY_MS;
+          if (record.visible && record.variantsWanted) scheduleVariantsRetry(record, key);
+        }
+      }
+    }
+  }
+
+  function requestOverlayVariants(record) {
+    record.variantsWanted = true;
+    if (record.canSave === true && record.stream === true && record.mediaKey) loadOverlayVariants(record, record.mediaKey);
   }
 
   function overlayMarkup() {
     return `<style>
       :host{all:initial}
-      .vdh-btn{position:absolute;top:12px;right:12px;display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px 0 9px;border:1px solid rgba(255,255,255,.22);border-radius:11px;background:rgba(17,19,24,.86);color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.28);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:600 12.5px/1 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;letter-spacing:.01em;cursor:pointer;opacity:0;transform:translateY(-4px) scale(.98);transition:opacity .16s ease,transform .16s ease,background .16s ease;pointer-events:none;white-space:nowrap;-webkit-font-smoothing:antialiased}
-      :host(.visible) .vdh-btn{opacity:1;transform:none;pointer-events:auto}
+      .vdh-bar{position:absolute;top:12px;right:12px;display:flex;align-items:center;gap:6px;opacity:0;transform:translateY(-4px) scale(.98);transition:opacity .16s ease,transform .16s ease;pointer-events:none}
+      :host(.visible) .vdh-bar{opacity:1;transform:none;pointer-events:auto}
+      .vdh-quality-wrap{position:relative;display:inline-flex;align-items:center}
+      .vdh-quality-wrap[hidden]{display:none}
+      .vdh-quality-wrap::after{content:'';position:absolute;right:11px;top:50%;width:6px;height:6px;border-right:1.7px solid rgba(255,255,255,.78);border-bottom:1.7px solid rgba(255,255,255,.78);transform:translateY(-70%) rotate(45deg);pointer-events:none}
+      .vdh-quality{appearance:none;-webkit-appearance:none;height:34px;max-width:124px;padding:0 27px 0 11px;border:1px solid rgba(255,255,255,.22);border-radius:11px;background:rgba(17,19,24,.86);color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.28);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:600 12.5px/1 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;letter-spacing:.01em;cursor:pointer;outline:none;color-scheme:dark;-webkit-font-smoothing:antialiased}
+      .vdh-quality:hover,.vdh-quality:focus-visible{border-color:#ea5a2a;background:rgba(29,31,38,.96)}
+      .vdh-quality:focus-visible{outline:2px solid #fff;outline-offset:2px}
+      .vdh-quality:disabled{opacity:.7;cursor:progress}
+      .vdh-btn{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 12px 0 9px;border:1px solid rgba(255,255,255,.22);border-radius:11px;background:rgba(17,19,24,.86);color:#fff;box-shadow:0 8px 24px rgba(0,0,0,.28);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);font:600 12.5px/1 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;letter-spacing:.01em;cursor:pointer;white-space:nowrap;-webkit-font-smoothing:antialiased}
       .vdh-btn:hover{background:#ea5a2a;border-color:transparent}
       .vdh-btn:active{transform:scale(.97)}
-      .vdh-btn:focus-visible{outline:2px solid #fff;outline-offset:2px;opacity:1;pointer-events:auto}
+      .vdh-btn:focus-visible{outline:2px solid #fff;outline-offset:2px}
       .vdh-btn:disabled{opacity:.7;cursor:progress}
       .vdh-icon{width:17px;height:17px;display:block;flex:none}
       .vdh-toast{position:absolute;top:54px;right:12px;max-width:min(280px,calc(100% - 24px));padding:8px 10px;border-radius:9px;background:rgba(17,19,24,.93);color:#f8fafc;box-shadow:0 8px 24px rgba(0,0,0,.28);font:500 12px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;pointer-events:none}
       .vdh-toast[hidden]{display:none}
       .vdh-toast[data-type='error']{background:rgba(127,29,29,.96);color:#fff}
-      @media (prefers-reduced-motion:reduce){.vdh-btn{transition:none}}
-    </style><button class="vdh-btn vdh-save" type="button" aria-label="保存此视频" title="用 Video Download Helper 保存此视频"><svg class="vdh-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0 4.2-4.2M12 14.5l-4.2-4.2M5 19.2h14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="vdh-label">保存视频</span></button><div class="vdh-toast" role="status" aria-live="polite" hidden></div>`;
+      @media (prefers-reduced-motion:reduce){.vdh-bar{transition:none}}
+    </style><div class="vdh-bar"><span class="vdh-quality-wrap" hidden><select class="vdh-quality" aria-label="下载清晰度" title="选择下载清晰度"></select></span><button class="vdh-btn vdh-save" type="button" aria-label="保存此视频" title="用 Video Download Helper 保存此视频"><svg class="vdh-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11m0 0 4.2-4.2M12 14.5l-4.2-4.2M5 19.2h14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="vdh-label">保存视频</span></button></div><div class="vdh-toast" role="status" aria-live="polite" hidden></div>`;
   }
 
   function reveal(record) {
@@ -162,53 +300,80 @@
   function show(record) {
     if (!showOverlay || !record.video.isConnected) return;
     clearTimeout(record.hideTimer);
-    const direct = collectVideoSources(record.video).length > 0;
-    if (direct) { record.canSave = null; reveal(record); return; }
-    if (record.canSave === true) { reveal(record); return; }
-    if (record.checkBusy) return;
+    const hasHttpSource = collectVideoSources(record.video).length > 0;
+    // HTTP(S) playback sources keep the instant save button, but the background
+    // decides whether the candidate is a direct file or a stream manifest. Do
+    // not duplicate that classification here or assume URL presence means direct.
+    if (hasHttpSource && record.canSave !== false) reveal(record);
+    if (record.canSave === null) {
+      if (!record.checkBusy) verifySaveable(record);
+      return;
+    }
     // A first hover often happens before the network registry has seen the
     // manifest (or before an X timeline has loaded this row's HLS). Do not
-    // cache that temporary false forever: retry on later pointer movement.
-    if (record.canSave === false && Date.now() < record.retryCheckAt) return;
-    verifySaveable(record);
+    // cache that temporary false forever: retry after the cooldown.
+    if (record.canSave === false) {
+      if (record.checkBusy || Date.now() < record.retryCheckAt) return;
+      verifySaveable(record);
+      return;
+    }
+    if (!hasHttpSource) reveal(record);
   }
 
   async function verifySaveable(record) {
     if (record.checkBusy) return;
     record.checkBusy = true;
+    const requestId = ++record.checkRequest;
     let saveable = false;
+    let stream = false;
+    let mediaKey = '';
     try {
       const response = await send({
         type: 'content.canQuickSave',
         media: { contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), urls: collectVideoSources(record.video).map((item) => item.url) },
       });
       saveable = response?.ok === true && response.saveable === true;
+      stream = response?.stream === true;
+      mediaKey = typeof response?.mediaKey === 'string' ? response.mediaKey : '';
     } catch { saveable = false; }
-    finally { record.checkBusy = false; }
-    record.canSave = saveable; record.retryCheckAt = Date.now() + 1500;
+    finally { if (requestId === record.checkRequest) record.checkBusy = false; }
+    if (requestId !== record.checkRequest) return;
+    record.canSave = saveable; record.stream = saveable ? stream === true : null;
+    record.retryCheckAt = Date.now() + RETRY_MS;
+    record.mediaKey = saveable ? mediaKey : '';
     const pointerInside = () => {
       const rect = record.video.getBoundingClientRect();
       return Boolean(pointerPoint) && pointerPoint.x >= rect.left && pointerPoint.x <= rect.right && pointerPoint.y >= rect.top && pointerPoint.y <= rect.bottom;
     };
     if (saveable) {
+      if (stream && mediaKey) {
+        // Show the button and placeholder immediately; probing is deferred
+        // until the quality control is actually focused/pressed/entered.
+        renderQuality(record);
+      } else if (record.variants.length || record.variantsKey) {
+        clearOverlayVariants(record);
+      }
       // Only reveal if the pointer is still over this video (or it was already
       // being shown via a native mouseenter/focus path).
       if (record.visible || pointerInside()) reveal(record);
     } else {
+      clearOverlayVariants(record);
       record.visible = false; record.host.classList.remove('visible'); record.host.style.display = 'none';
       // If the user keeps the pointer on this video (common on X timelines where
       // the manifest arrives after first hover), silently re-check after the
       // cooldown instead of leaving a permanently hidden overlay.
       clearTimeout(record.retryTimer);
-      record.retryTimer = root.setTimeout(() => { record.retryTimer = null; if (pointerInside()) show(record); }, 1500);
+      record.retryTimer = root.setTimeout(() => { record.retryTimer = null; if (pointerInside()) show(record); }, RETRY_MS);
     }
   }
 
   function scheduleHide(record) {
     clearTimeout(record.hideTimer);
     record.hideTimer = root.setTimeout(() => {
-      if (record.button.matches(':hover') || record.shadow.activeElement === record.button || record.button.disabled) return;
-      record.visible = false;
+      const active = record.shadow.activeElement;
+      if (record.button.matches(':hover') || record.qualitySelect.matches(':hover')
+        || active === record.button || active === record.qualitySelect || record.button.disabled) return;
+      record.visible = false; record.variantsWanted = false;
       record.host.classList.remove('visible');
     }, 280);
   }
@@ -262,16 +427,21 @@
 
   async function quickDownload(record) {
     if (record.busy) return;
-    record.busy = true; record.button.disabled = true; record.label.textContent = '正在加入…';
+    record.busy = true; record.button.disabled = true; record.qualitySelect.disabled = true; record.label.textContent = '正在加入…';
     try {
       const urls = collectVideoSources(record.video).map((item) => item.url);
+      const selectedLabel = record.selectedVariantId && record.qualitySelect.selectedIndex >= 0
+        ? String(record.qualitySelect.options[record.qualitySelect.selectedIndex]?.textContent || '') : '';
       const response = await send({
         type: 'content.quickDownload',
-        media: { urls, contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), title: getVideoTitle(record.video, metadata()) },
+        media: {
+          urls, contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'),
+          title: getVideoTitle(record.video, metadata()), variantId: record.selectedVariantId || null, mediaKey: record.mediaKey || null,
+        },
       });
       if (!response?.ok) throw new Error(response?.error?.message || '无法开始下载，请点击工具栏图标重试');
       record.label.textContent = '已加入下载';
-      showToast(record, '已开始保存。进度和画质可在工具栏图标中查看。', 'success');
+      showToast(record, selectedLabel ? `已开始保存 ${selectedLabel}。进度可在工具栏图标中查看。` : '已开始保存。进度可在工具栏图标中查看。', 'success');
       root.setTimeout(() => { if (record.video.isConnected) resetButton(record); }, 6000);
     } catch (error) {
       resetButton(record);
