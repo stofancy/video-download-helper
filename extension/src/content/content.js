@@ -5,6 +5,7 @@
   if (!root.chrome?.runtime?.id) return;
 
   const SETTINGS_KEY = 'vdh.settings.v1';
+  const RETRY_MS = 1500;
   const records = new Map();
   let nextVideoId = 1;
   let showOverlay = true;
@@ -89,7 +90,7 @@
     }
     for (const [video, record] of records) {
       if (video.isConnected) continue;
-      clearTimeout(record.hideTimer); clearTimeout(record.toastTimer);
+      clearTimeout(record.hideTimer); clearTimeout(record.toastTimer); clearTimeout(record.variantsRetryTimer);
       record.host.remove(); records.delete(video);
     }
     sendSnapshot(false).catch(() => {});
@@ -111,8 +112,8 @@
       video, host, shadow, button, label, qualityWrap, qualitySelect, toast, hideTimer: null, toastTimer: null, visible: false,
       busy: false, lastSrc: video.currentSrc || video.src || '',
       id: globalThis.crypto?.randomUUID ? crypto.randomUUID() : `vdh-video-${Date.now().toString(36)}-${nextVideoId++}`,
-      canSave: null, checkBusy: false, retryCheckAt: 0, retryTimer: null,
-      mediaKey: '', variants: [], variantsKey: '', variantsLoading: false, variantRequest: 0,
+      canSave: null, stream: null, checkBusy: false, checkRequest: 0, retryCheckAt: 0, retryTimer: null,
+      mediaKey: '', variants: [], variantsKey: '', variantsLoading: false, variantsRetryAt: 0, variantsRetryTimer: null, variantRequest: 0,
       selectedVariantId: null,
     };
     button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); quickDownload(record); });
@@ -150,11 +151,13 @@
 
   function resetMapping(record) {
     resetButton(record);
-    record.canSave = null; record.retryCheckAt = 0; record.mediaKey = '';
-    record.variants = []; record.variantsKey = ''; record.variantsLoading = false; record.variantRequest += 1;
+    record.checkRequest += 1;
+    record.canSave = null; record.stream = null; record.checkBusy = false; record.retryCheckAt = 0; record.mediaKey = '';
+    record.variants = []; record.variantsKey = ''; record.variantsLoading = false; record.variantsRetryAt = 0; record.variantRequest += 1;
     record.selectedVariantId = null;
     renderQuality(record);
     clearTimeout(record.retryTimer); record.retryTimer = null;
+    clearTimeout(record.variantsRetryTimer); record.variantsRetryTimer = null;
   }
 
   function renderQuality(record) {
@@ -179,27 +182,60 @@
     qualityWrap.hidden = false;
   }
 
+  function clearOverlayVariants(record) {
+    if (record.variantsRetryTimer) { clearTimeout(record.variantsRetryTimer); record.variantsRetryTimer = null; }
+    record.variants = []; record.variantsKey = ''; record.variantsRetryAt = 0;
+    renderQuality(record);
+  }
+
+  function scheduleVariantsRetry(record, key) {
+    if (record.variantsRetryTimer) return;
+    const wait = Math.max(50, record.variantsRetryAt - Date.now());
+    record.variantsRetryTimer = root.setTimeout(() => {
+      record.variantsRetryTimer = null;
+      if (!showOverlay || !record.visible || record.canSave !== true || record.stream !== true || record.mediaKey !== key) return;
+      loadOverlayVariants(record, key);
+    }, wait);
+  }
+
   async function loadOverlayVariants(record, mediaKey) {
     const key = String(mediaKey || '');
-    if (!key || !record.canSave || record.variantsLoading || record.variantsKey === key) return;
+    if (!key || record.canSave !== true || record.stream !== true || record.mediaKey !== key || record.variantsLoading || record.variantsKey === key) return;
+    if (Date.now() < record.variantsRetryAt) {
+      if (record.visible) scheduleVariantsRetry(record, key);
+      return;
+    }
     record.variantsLoading = true; const requestId = ++record.variantRequest;
+    let failed = false;
     try {
       const response = await send({
         type: 'content.quickVariants',
         media: { contextId: record.id, blob: String(record.video.currentSrc || '').startsWith('blob:'), urls: collectVideoSources(record.video).map((item) => item.url) },
       });
       if (requestId !== record.variantRequest || record.mediaKey !== key) return;
-      record.variantsKey = key;
       if (response?.ok === true && response.stream === true && Array.isArray(response.variants) && response.variants.length) {
+        if (record.variantsRetryTimer) { clearTimeout(record.variantsRetryTimer); record.variantsRetryTimer = null; }
+        record.variantsKey = key; record.variantsRetryAt = 0;
         record.variants = response.variants.slice(0, 24).map((variant) => ({ id: String(variant.id), label: String(variant.label || '清晰度') }));
       } else {
-        record.variants = [];
+        // Transient failures are not a fact about this player: only a successful
+        // probe owns the long-lived key cache. Keep the default save path alive
+        // and retry at a bounded cadence while the overlay is visible.
+        failed = true; record.variants = []; record.variantsKey = '';
       }
       renderQuality(record);
     } catch {
-      if (requestId === record.variantRequest && record.mediaKey === key) { record.variantsKey = key; record.variants = []; renderQuality(record); }
+      if (requestId === record.variantRequest && record.mediaKey === key) {
+        failed = true; record.variants = []; record.variantsKey = ''; renderQuality(record);
+      }
     } finally {
-      if (requestId === record.variantRequest) record.variantsLoading = false;
+      if (requestId === record.variantRequest) {
+        record.variantsLoading = false;
+        if (failed && record.mediaKey === key) {
+          record.variantsRetryAt = Date.now() + RETRY_MS;
+          if (record.visible) scheduleVariantsRetry(record, key);
+        }
+      }
     }
   }
 
@@ -241,20 +277,31 @@
   function show(record) {
     if (!showOverlay || !record.video.isConnected) return;
     clearTimeout(record.hideTimer);
-    const direct = collectVideoSources(record.video).length > 0;
-    if (direct) { record.canSave = null; reveal(record); return; }
-    if (record.canSave === true) { reveal(record); return; }
-    if (record.checkBusy) return;
+    const hasHttpSource = collectVideoSources(record.video).length > 0;
+    // HTTP(S) playback sources keep the instant save button, but the background
+    // decides whether the candidate is a direct file or a stream manifest. Do
+    // not duplicate that classification here or assume URL presence means direct.
+    if (hasHttpSource && record.canSave !== false) reveal(record);
+    if (record.canSave === null) {
+      if (!record.checkBusy) verifySaveable(record);
+      return;
+    }
     // A first hover often happens before the network registry has seen the
     // manifest (or before an X timeline has loaded this row's HLS). Do not
-    // cache that temporary false forever: retry on later pointer movement.
-    if (record.canSave === false && Date.now() < record.retryCheckAt) return;
-    verifySaveable(record);
+    // cache that temporary false forever: retry after the cooldown.
+    if (record.canSave === false) {
+      if (record.checkBusy || Date.now() < record.retryCheckAt) return;
+      verifySaveable(record);
+      return;
+    }
+    if (!hasHttpSource) reveal(record);
+    if (record.stream === true && record.mediaKey) loadOverlayVariants(record, record.mediaKey);
   }
 
   async function verifySaveable(record) {
     if (record.checkBusy) return;
     record.checkBusy = true;
+    const requestId = ++record.checkRequest;
     let saveable = false;
     let stream = false;
     let mediaKey = '';
@@ -267,8 +314,10 @@
       stream = response?.stream === true;
       mediaKey = typeof response?.mediaKey === 'string' ? response.mediaKey : '';
     } catch { saveable = false; }
-    finally { record.checkBusy = false; }
-    record.canSave = saveable; record.retryCheckAt = Date.now() + 1500;
+    finally { if (requestId === record.checkRequest) record.checkBusy = false; }
+    if (requestId !== record.checkRequest) return;
+    record.canSave = saveable; record.stream = saveable ? stream === true : null;
+    record.retryCheckAt = Date.now() + RETRY_MS;
     record.mediaKey = saveable ? mediaKey : '';
     const pointerInside = () => {
       const rect = record.video.getBoundingClientRect();
@@ -280,20 +329,20 @@
         // then fill the clarity selector in the background with the highest
         // detected variant selected by default.
         loadOverlayVariants(record, mediaKey);
-      } else if (record.variants.length) {
-        record.variants = []; renderQuality(record);
+      } else if (record.variants.length || record.variantsKey) {
+        clearOverlayVariants(record);
       }
       // Only reveal if the pointer is still over this video (or it was already
       // being shown via a native mouseenter/focus path).
       if (record.visible || pointerInside()) reveal(record);
     } else {
-      if (record.variants.length) { record.variants = []; renderQuality(record); }
+      clearOverlayVariants(record);
       record.visible = false; record.host.classList.remove('visible'); record.host.style.display = 'none';
       // If the user keeps the pointer on this video (common on X timelines where
       // the manifest arrives after first hover), silently re-check after the
       // cooldown instead of leaving a permanently hidden overlay.
       clearTimeout(record.retryTimer);
-      record.retryTimer = root.setTimeout(() => { record.retryTimer = null; if (pointerInside()) show(record); }, 1500);
+      record.retryTimer = root.setTimeout(() => { record.retryTimer = null; if (pointerInside()) show(record); }, RETRY_MS);
     }
   }
 

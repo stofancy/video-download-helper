@@ -356,14 +356,14 @@ test('Bilibili：公共 playurl DASH 解析、Referer 会话规则、镜像回�
   await waitFor(async () => await page.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === true), { timeout: 10_000, label: 'Bilibili 悬浮保存按钮显现' });
   await waitFor(async () => await page.locator('.vdh-quality').isVisible(), { timeout: 10_000, label: 'Bilibili 浮窗清晰度下拉显现' });
   assert.deepEqual(await page.locator('.vdh-quality option').allTextContents(), ['480p', '360p']);
-  assert.equal(await page.locator('.vdh-quality').inputValue(), 'dash:1');
+  assert.equal(await page.locator('.vdh-quality').inputValue(), 'dash:bili:32:852x480:avc');
   assert.equal(await page.locator('.vdh-quality').evaluate((select) => select.selectedOptions?.[0]?.textContent || ''), '480p');
   const beforeOverlay = idsOf(await getJobs(app.sw));
   await page.locator('.vdh-save').click({ force: true });
   const overlayJob = await waitForNewJob(app.sw, beforeOverlay);
   const overlayDone = await waitForTerminalJob(app.sw, overlayJob.id, { timeout: 40_000 });
   assert.equal(overlayDone.status, 'completed', JSON.stringify(overlayDone.error));
-  assert.equal(overlayDone.source.variantId, 'dash:1');
+  assert.equal(overlayDone.source.variantId, 'dash:bili:32:852x480:avc');
   assert.match(overlayDone.source.variantLabel, /^480p/);
   assertFile(ffprobe(overlayDone.savedPath));
   mirrorAudioDelayMs = 0;

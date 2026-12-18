@@ -318,12 +318,12 @@ function renderMedia() {
   }
 }
 
-async function inspectCandidate(candidate) {
+async function inspectCandidate(candidate, { force = false } = {}) {
   if (!candidate || state.inspecting.has(candidate.url)) return;
   const url = candidate.url;
   state.inspecting.add(url); state.trayErrors.delete(url); renderMedia();
   try {
-    const response = await send({ type: 'media.inspect', tabId: state.tabId, url });
+    const response = await send({ type: 'media.inspect', tabId: state.tabId, url, forceInspect: force === true });
     const current = state.candidates.find((item) => item.url === url);
     if (response?.ok) {
       if (current) current.inspect = { ok: true, variants: response.variants || [], duration: response.duration ?? null };
@@ -371,7 +371,7 @@ async function handleMediaAction(action, candidate, buttonNode) {
   if (!candidate) return;
   if (action === 'download-best') return startDownload(candidate, null, buttonNode);
   if (action === 'toggle-variants') return toggleVariants(candidate);
-  if (action === 'retry-inspect') return inspectCandidate(candidate);
+  if (action === 'retry-inspect') return inspectCandidate(candidate, { force: true });
   if (action === 'download-variant') {
     const variantId = buttonNode.dataset.variantId;
     const variant = (candidate.inspect?.variants || []).find((item) => item.id === variantId);

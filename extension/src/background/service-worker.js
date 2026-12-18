@@ -695,7 +695,9 @@ async function handleQuickVariants(tab, media) {
   const chosen = resolved.chosen;
   if (!isStreamKind(chosen.kind)) return { ok: true, stream: false, mediaKey: chosen.url, variants: [] };
   let inspected = null;
-  try { inspected = await inspectMedia(tab.id, chosen.url); }
+  // The overlay applies its own short retry cooldown. A previous short-lived
+  // manifest failure must not pin the selector off for the popup's 12s cache.
+  try { inspected = await inspectMedia(tab.id, chosen.url, { retryFailure: true }); }
   catch (error) { return { ok: false, stream: true, mediaKey: chosen.url, variants: [], error: { code: error?.code || 'INSPECT_FAILED', message: publicErrorMessage(error, '无法读取可用清晰度。') } }; }
   if (!inspected?.ok) return { ok: false, stream: true, mediaKey: chosen.url, variants: [], error: inspected?.error || { code: 'INSPECT_FAILED', message: '无法读取可用清晰度。' } };
   const variants = overlayVariantOptions(inspected.variants || []);
@@ -708,10 +710,10 @@ async function handleQuickDownload(tab, frameId, media) {
   if (resolved.error) return { ok: false, error: resolved.error };
   const chosen = resolved.chosen;
   let variant = null;
-  const variantId = typeof media?.variantId === 'string' ? media.variantId.slice(0, 40) : '';
+  const variantId = typeof media?.variantId === 'string' ? media.variantId.slice(0, 180) : '';
   if (variantId) {
     if (chosen.kind === MEDIA_KIND.DIRECT) return { ok: false, error: { code: 'NOT_STREAM', message: '直链视频没有可选清晰度。' } };
-    if (!new RegExp(`^${chosen.kind}:\\d+$`).test(variantId)) return { ok: false, error: { code: 'INVALID_VARIANT', message: '所选清晰度无效，请重新打开视频后再试。' } };
+    if (!isValidVariantId(chosen.kind, variantId)) return { ok: false, error: { code: 'INVALID_VARIANT', message: '所选清晰度无效，请重新打开视频后再试。' } };
     let inspect = chosen.inspect?.ok ? chosen.inspect : null;
     if (!inspect) { const cached = await getInspectResult(tab.id, chosen.url); if (cached?.ok) inspect = cached; }
     variant = (inspect?.variants || []).find((item) => item.id === variantId) || null;

@@ -27,6 +27,12 @@ async function hoverVideo(page) {
   await waitFor(async () => await page.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === true), { timeout: 6000, label: '悬浮按钮显现' });
   await waitFor(async () => await page.locator('.vdh-quality').isVisible(), { timeout: 8000, label: '浮窗清晰度下拉显现' });
 }
+async function tabState(tabId) {
+  return await app.sw.evaluate(async (id) => {
+    const key = 'vdh.tab.v1:' + id; const stored = await chrome.storage.session.get(key);
+    return stored?.[key] || null;
+  }, tabId);
+}
 
 try {
   app = await launchExtensionBrowser({ extensionPath: EXTENSION }); const { sw, context } = app;
@@ -60,6 +66,7 @@ try {
   assert.equal(highDone.filename, 'Video Download Helper/浮窗清晰度选择 · HLS 双画质.mp4');
   const highProbe = ffprobe(highDone.savedPath); assertFile(highProbe, { width: 640, height: 360 });
   assert.ok(server.requests.filter((r) => r.path === '/media/hls/hi/seg_001.ts').length > hiSegmentsBefore, '默认最高清晰度应下载 360p 视频分片');
+  await page.close();
 
   // B. Choosing a lower variant in the overlay is honored by the real job.
   const lowPage = await openPage(context, `${server.origin}/overlay-quality.html`);
@@ -84,5 +91,69 @@ try {
   assert.ok(later.some((r) => r.path === '/media/hls/lo/seg_001.ts'), '选择 180p 应下载低档分片');
   assert.equal(server.requests.filter((r) => r.path === '/media/hls/hi/seg_001.ts').length, hiSegmentsAtChoice, '选择 180p 后不得再请求 360p 后续分片');
   assert.equal((await getJobs(sw)).filter((job) => job.id === lowJob.id && job.downloadId).length, 1);
-  console.log('PASS overlay clarity selector lists detected variants, defaults to highest (360p) despite smallest popup preference, and saves chosen 180p');
+  await lowPage.close();
+
+  // C. An HTTP(S) playback source keeps the instant save button, but the
+  // background confirms it is a stream and fills the selector asynchronously.
+  const httpPage = await openPage(context, `${server.origin}/overlay-http-hls.html`);
+  const httpTabId = await findTabId(sw, '/overlay-http-hls.html');
+  await waitFor(async () => {
+    const state = await tabState(httpTabId);
+    return state?.domFrames?.['0']?.media?.some((item) => item.url.endsWith('/media/hls/master.m3u8'));
+  }, { timeout: 10_000, label: 'HTTP 清单源进入页面快照' });
+  const httpBox = await httpPage.locator('video').boundingBox(); assert.ok(httpBox, 'http video box');
+  await httpPage.mouse.move(Math.round(httpBox.x + httpBox.width / 2), Math.round(httpBox.y + httpBox.height / 2));
+  await waitFor(async () => await httpPage.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === true), { timeout: 4000, label: 'HTTP 源悬浮按钮立即显现' });
+  await waitFor(async () => await httpPage.locator('.vdh-quality').isVisible(), { timeout: 10_000, label: 'HTTP 流源异步填充清晰度下拉' });
+  assert.deepEqual(await httpPage.locator('.vdh-quality option').allTextContents(), ['360p', '180p']);
+  assert.equal(await httpPage.locator('.vdh-quality').inputValue(), 'hls:1');
+  await httpPage.locator('.vdh-quality').selectOption('hls:2');
+  const beforeHttp = idsOf(await getJobs(sw));
+  await httpPage.locator('.vdh-save').click({ force: true });
+  const httpJob = await waitForNewJob(sw, beforeHttp);
+  const httpDone = await waitForTerminalJob(sw, httpJob.id, { timeout: 35_000 });
+  assert.equal(httpDone.status, 'completed', JSON.stringify(httpDone.error));
+  assert.equal(httpDone.kind, 'hls'); assert.equal(httpDone.source.variantId, 'hls:2'); assert.match(httpDone.source.variantLabel, /^180p/);
+  assertFile(ffprobe(httpDone.savedPath), { width: 320, height: 180, maxBytes: 150_000 });
+  await httpPage.close();
+
+  // D. A transient manifest probe failure must not poison the selector for the
+  // current player. The save button stays usable, and re-entering after the
+  // service recovers retries with a rate-limited probe instead of caching false.
+  server.clearFailures();
+  const retryPage = await openPage(context, `${server.origin}/overlay-quality.html?retry-probe=1`);
+  await retryPage.waitForFunction(() => document.documentElement.dataset.fixtureReady === 'overlay-quality', { timeout: 10_000 });
+  const retryTabId = await findTabId(sw, 'retry-probe=1');
+  const masterUrl = `${server.origin}/media/hls/master.m3u8`;
+  await waitFor(async () => {
+    const state = await tabState(retryTabId);
+    return state?.network?.some((item) => item.url === masterUrl);
+  }, { timeout: 10_000, label: '失败重试夹具的 HLS 候选已登记' });
+  server.setFailure('/media/hls/master.m3u8', 503, true);
+  const retryBox = await retryPage.locator('video').boundingBox(); assert.ok(retryBox, 'retry video box');
+  const retryX = Math.round(retryBox.x + retryBox.width / 2); const retryY = Math.round(retryBox.y + retryBox.height / 2);
+  await retryPage.mouse.move(retryX, retryY);
+  await waitFor(async () => await retryPage.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === true), { timeout: 6000, label: '探测失败前悬浮按钮显现' });
+  await waitFor(async () => {
+    const state = await tabState(retryTabId); return state?.inspect?.[masterUrl]?.ok === false;
+  }, { timeout: 12_000, label: '首次清单探测失败已记录' });
+  assert.equal(await retryPage.locator('.vdh-quality').isVisible(), false, '一次探测失败不应显示空下拉');
+  assert.equal(await retryPage.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === true), true, '探测失败时默认保存入口仍保留');
+  server.setFailure('/media/hls/master.m3u8', 503, false);
+  await retryPage.mouse.move(8, 8);
+  await waitFor(async () => await retryPage.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === false), { timeout: 4000, label: '移出视频后浮窗隐藏' });
+  await retryPage.mouse.move(retryX, retryY);
+  await waitFor(async () => await retryPage.locator('.vdh-quality').isVisible(), { timeout: 10_000, label: '服务恢复后第二次进入重新探测出下拉' });
+  assert.deepEqual(await retryPage.locator('.vdh-quality option').allTextContents(), ['360p', '180p']);
+  assert.equal(await retryPage.locator('.vdh-quality').inputValue(), 'hls:1');
+  await retryPage.locator('.vdh-quality').selectOption('hls:2');
+  const beforeRetry = idsOf(await getJobs(sw));
+  await retryPage.locator('.vdh-save').click({ force: true });
+  const retryJob = await waitForNewJob(sw, beforeRetry);
+  const retryDone = await waitForTerminalJob(sw, retryJob.id, { timeout: 35_000 });
+  assert.equal(retryDone.status, 'completed', JSON.stringify(retryDone.error));
+  assert.equal(retryDone.kind, 'hls'); assert.equal(retryDone.source.variantId, 'hls:2'); assert.match(retryDone.source.variantLabel, /^180p/);
+  assertFile(ffprobe(retryDone.savedPath), { width: 320, height: 180, maxBytes: 150_000 });
+  await retryPage.close();
+  console.log('PASS overlay clarity selector lists detected variants, defaults to highest (360p) despite smallest popup preference, saves chosen 180p, handles HTTP HLS sources, and retries transient probe failures');
 } finally { await app?.close(); await server?.close(); }
