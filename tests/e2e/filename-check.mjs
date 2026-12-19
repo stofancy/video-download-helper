@@ -54,8 +54,18 @@ try {
   const send = (method, params = {}) => new Promise((resolve, reject) => { const id = ++sequence; pending.set(id, { resolve, reject }); ws.send(JSON.stringify({ id, method, params })); });
   await send('Page.enable'); await send('Runtime.enable');
   await send('Page.navigate', { url: `${server.origin}/direct.html` }); await delay(2200);
-  const clicked = await send('Runtime.evaluate', { returnByValue: true, expression: '(() => { const host = document.querySelector("[data-vdh-overlay-host]"); const button = host?.shadowRoot?.querySelector(".vdh-save"); if (button) { button.click(); return true; } return false; })()' });
-  assert.equal(clicked.result.value, true, '悬浮保存按钮应可点击');
+  const rectOf = async (expression) => {
+    const result = await send('Runtime.evaluate', { returnByValue: true, expression: `(() => { const el = ${expression}; if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, width: r.width, height: r.height }; })()` });
+    return result.result.value;
+  };
+  const videoRect = await rectOf('document.querySelector("video")'); assert.ok(videoRect && videoRect.width > 0, 'video 可见');
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(videoRect.x), y: Math.round(videoRect.y) });
+  await delay(350);
+  const buttonRect = await rectOf('document.querySelector("[data-vdh-overlay-host]")?.shadowRoot?.querySelector(".vdh-save")');
+  assert.ok(buttonRect && buttonRect.width > 0 && buttonRect.height > 0, '悬浮保存按钮应已由真实悬停显现');
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(buttonRect.x), y: Math.round(buttonRect.y) });
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: Math.round(buttonRect.x), y: Math.round(buttonRect.y), button: 'left', buttons: 1, clickCount: 1 });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: Math.round(buttonRect.x), y: Math.round(buttonRect.y), button: 'left', buttons: 0, clickCount: 1 });
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? walk(path.join(dir, entry.name)) : [path.join(dir, entry.name)]);
   const expected = 'Video Download Helper/山野与落日 · 第一集.mp4';
   let files = []; let relative = [];

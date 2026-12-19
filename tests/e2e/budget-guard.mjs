@@ -27,6 +27,16 @@ try {
   const failed = await waitForNewJob(sw, jobsBefore, { timeout: 10_000 });
   const failedDone = await waitForTerminalJob(sw, failed.id, { timeout: 20_000 });
   assert.equal(failedDone.status, 'failed', JSON.stringify(failedDone));
+  const popupToast = await waitFor(async () => {
+    const el = popup.locator('#toast'); const type = await el.getAttribute('data-type');
+    const text = await el.innerText(); const hidden = await el.evaluate((node) => node.hidden);
+    return !hidden && type ? { type, text } : null;
+  }, { timeout: 5000, label: 'popup 启动失败显示错误 toast 而非成功提示' });
+  assert.equal(popupToast.type, 'error', JSON.stringify(popupToast));
+  assert.match(popupToast.text, /预计输出约|超过|SIZE_BUDGET/);
+  assert.ok(!/已开始下载|已加入下载/.test(popupToast.text), '预算拒绝不得显示成功文案: ' + popupToast.text);
+  await waitFor(async () => Number(await popup.locator(`[data-job-id="${failed.id}"][data-status="failed"]`).count()) === 1, { timeout: 5000, label: 'popup 失败记录自动进入下载记录视图' });
+  assert.equal(await popup.locator(`[data-job-id="${failed.id}"] [data-testid="retry-job"]`).count(), 1, '失败记录保留重试入口');
   assert.equal(failedDone.error?.code, 'SIZE_BUDGET_EXCEEDED');
   assert.match(failedDone.error?.message || '', /预计输出约 .*超过当前 .*流媒体内存保护上限/);
   assert.equal(failedDone.downloadId, null);
@@ -42,6 +52,50 @@ try {
   await popup.locator('#tab-jobs').click();
   await waitFor(async () => Number(await popup.locator(`[data-job-id="${failed.id}"][data-status="failed"]`).count()) === 1, { label: '失败记录可见且带原因' });
   assert.match(await popup.locator(`[data-job-id="${failed.id}"]`).innerText(), /SIZE_BUDGET_EXCEEDED/);
+  // The in-video overlay uses the same launch receipt: budget rejection must
+  // show an error message, reset the button, and leave a retryable record.
+  const overlayPage = await openPage(context, `${server.origin}/oversize-overlay.html`);
+  await overlayPage.waitForFunction(() => document.documentElement.dataset.fixtureReady === 'oversize-overlay', { timeout: 10_000 });
+  await findTabId(sw, '/oversize-overlay.html');
+  const overlayBox = await overlayPage.locator('video').boundingBox(); assert.ok(overlayBox);
+  await overlayPage.mouse.move(Math.round(overlayBox.x + overlayBox.width / 2), Math.round(overlayBox.y + overlayBox.height / 2));
+  await waitFor(async () => await overlayPage.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === true), { timeout: 8000, label: '超大码率浮窗按钮出现' });
+  const beforeOverlay = new Set((await getJobs(sw)).map((job) => job.id));
+  await overlayPage.locator('.vdh-save').click({ force: true });
+  const overlayFailed = await waitForNewJob(sw, beforeOverlay, { timeout: 10_000 });
+  const overlayDone = await waitForTerminalJob(sw, overlayFailed.id, { timeout: 20_000 });
+  assert.equal(overlayDone.status, 'failed', JSON.stringify(overlayDone));
+  assert.equal(overlayDone.error?.code, 'SIZE_BUDGET_EXCEEDED');
+  const overlayToast = await waitFor(async () => {
+    const value = await overlayPage.evaluate(() => {
+      const toast = document.querySelector('[data-vdh-overlay-host]')?.shadowRoot?.querySelector('.vdh-toast');
+      const label = document.querySelector('[data-vdh-overlay-host]')?.shadowRoot?.querySelector('.vdh-label');
+      return toast ? { hidden: toast.hidden, type: toast.dataset.type, text: toast.textContent, label: label?.textContent } : null;
+    });
+    return value && !value.hidden && value.type === 'error' && value.label === '保存视频' ? value : null;
+  }, { timeout: 5000, label: '浮窗预算拒绝显示错误 toast 并复位按钮' });
+  assert.match(overlayToast.text, /预计输出约|超过|SIZE_BUDGET/);
+  assert.ok(!/已加入下载|已开始保存|保存成功/.test(overlayToast.text), '浮窗预算拒绝不得显示成功文案: ' + overlayToast.text);
+  assert.equal(server.requests.filter((r) => /\.ts$/.test(r.path)).length, segmentsBefore, '浮窗预算拒绝也不得请求任何媒体分片');
+  assert.equal(fs.readdirSync(app.downloadDir).length, 0, '浮窗预算拒绝不得写入文件');
+  await waitFor(async () => (await getJobs(sw)).some((job) => job.id === overlayFailed.id && job.status === 'failed'), { label: '浮窗预算失败任务保留在任务记录' });
+  await overlayPage.close();
+  // Retrying while the budget still rejects must also surface the error, not a
+  // success toast; the failed record keeps its retry button for later.
+  const beforeRejectedRetry = new Set((await getJobs(sw)).map((job) => job.id));
+  await popup.locator(`[data-job-id="${failed.id}"] [data-testid="retry-job"]`).click();
+  const rejectedRetry = await waitForNewJob(sw, beforeRejectedRetry, { timeout: 10_000 });
+  const rejectedRetryDone = await waitForTerminalJob(sw, rejectedRetry.id, { timeout: 20_000 });
+  assert.equal(rejectedRetryDone.status, 'failed', JSON.stringify(rejectedRetryDone));
+  assert.equal(rejectedRetryDone.error?.code, 'SIZE_BUDGET_EXCEEDED');
+  const retryToast = await waitFor(async () => {
+    const el = popup.locator('#toast'); const type = await el.getAttribute('data-type');
+    const text = await el.innerText(); const hidden = await el.evaluate((node) => node.hidden);
+    return !hidden && type === 'error' ? { type, text } : null;
+  }, { timeout: 5000, label: '预算仍超限时重试显示错误 toast' });
+  assert.match(retryToast.text, /预计输出约|超过|SIZE_BUDGET/);
+  assert.ok(!/已重新开始|已开始下载|已加入下载|已开始保存/.test(retryToast.text), '重试拒绝不得显示成功文案: ' + retryToast.text);
+  await waitFor(async () => Number(await popup.locator(`[data-job-id="${failed.id}"][data-status="failed"]`).count()) === 1, { label: '原失败记录仍保留' });
   // End-to-end settings override through the real options form.
   const options = await context.newPage(); await options.goto(`chrome-extension://${app.extensionId}/src/options/options.html`, { waitUntil: 'domcontentloaded' });
   await waitFor(async () => await options.locator('#maxStreamMegabytes').inputValue() === '1024', { label: 'options shows default 1 GB budget' });

@@ -4,7 +4,7 @@ import { extensionFromMime, extensionFromUrl } from './naming.js';
 export const HLS_MIME_TYPES = Object.freeze(['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl', 'audio/x-mpegurl']);
 export const DASH_MIME_TYPES = Object.freeze(['application/dash+xml']);
 const DIRECT_EXTENSIONS = new Set(['mp4', 'm4v', 'webm', 'mov', 'mkv', 'ogv', 'mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg']);
-const SEGMENT_EXTENSIONS = new Set(['ts', 'm4s', 'm4f', 'cmfv', 'cmfa', 'aac', 'key', 'vtt', 'm3u8', 'mpd']);
+const SEGMENT_EXTENSIONS = new Set(['ts', 'm4s', 'm4f', 'cmfv', 'cmfa', 'key', 'vtt', 'm3u8', 'mpd']);
 
 export function normalizeHttpUrl(value) {
   try {

@@ -22,8 +22,12 @@ const blobs = new Map();
 let active = null;
 let draining = false;
 
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || message.target !== 'offscreen') return undefined;
+  // Only extension contexts (background service worker) may drive the engine;
+  // content scripts carry sender.tab and page origins, so reject them.
+  const senderUrl = String(sender?.url || '');
+  if (!sender || sender.id !== chrome.runtime.id || sender.tab || !senderUrl.startsWith(chrome.runtime.getURL(''))) return undefined;
   if (message.type === 'engine.ping') { sendResponse({ ok: true }); return false; }
   if (message.type === 'engine.inspect') {
     inspectStream(message.url, message.kind, message.plan).then(sendResponse, (error) => sendResponse({ ok: false, error: publicError(error) }));
@@ -178,7 +182,9 @@ function hlsSource(url) {
       requestInit: { credentials: 'include', cache: 'no-store' },
       maxCacheSize: 64 * 1024 * 1024,
       parallelism: 3,
-      getRetryDelay: (previousAttempts) => previousAttempts < 2 ? 400 * (previousAttempts + 1) : null,
+      // MediaBunny interprets getRetryDelay as SECONDS (it waits 1e3 * delay).
+      // Allow at most two short retries; a value of 400 here stalled for 800s.
+      getRetryDelay: (previousAttempts) => previousAttempts < 3 ? 0.4 * previousAttempts : null,
     }),
     formats: HLS_FORMATS,
   };

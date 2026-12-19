@@ -24,15 +24,41 @@ try {
   assert.match(notice.title, /已保存到下载目录/);
   const popup = await openPopup(app.context, app, tabId);
   await waitFor(async () => (await popup.locator('#tab-jobs').innerText()).includes('下载记录'), { label: 'popup ready' });
+  const forged = await popup.evaluate(() => new Promise((resolve) => {
+    chrome.runtime.sendMessage({ target: 'background', type: 'engine.failed', jobId: 'forged', error: { code: 'FORGED', message: 'x' } }, (response) => {
+      resolve(response || { lastError: chrome.runtime.lastError?.message || '' });
+    });
+  }));
+  assert.equal(forged?.ok, false, 'extension UI sender cannot forge an offscreen engine event');
+  assert.equal(forged?.error?.code, 'FORBIDDEN', JSON.stringify(forged));
   await popup.locator('#tab-jobs').click();
   const openButton = popup.locator(`[data-job-id="${done.id}"] [data-testid="open-job"]`);
   await openButton.waitFor({ state: 'visible', timeout: 8000 });
-  // Spy in the popup's own JS realm. A native call here would launch an OS
-  // viewer; the spy records that the real user-activation context was used.
-  await popup.evaluate(() => { window.__vdhOpenSpy = []; chrome.downloads.open = async (...args) => { window.__vdhOpenSpy.push({ id: args[0], userActive: navigator.userActivation?.isActive === true }); }; });
+  // Wrap the NATIVE chrome.downloads.open instead of replacing it: the old spy
+  // passed even though manifest.json lacked the required downloads.open permission.
+  const permissions = await popup.evaluate(() => chrome.runtime.getManifest().permissions || []);
+  assert.ok(permissions.includes('downloads.open'), 'manifest must request downloads.open for chrome.downloads.open()');
+  await popup.evaluate(() => {
+    window.__vdhOpenCalls = [];
+    const realOpen = chrome.downloads.open.bind(chrome.downloads);
+    chrome.downloads.open = (...args) => {
+      window.__vdhOpenCalls.push({ id: args[0], userActive: navigator.userActivation?.isActive === true });
+      let result;
+      try { result = realOpen(...args); }
+      catch (error) { window.__vdhOpenResult = 'rejected:' + String(error?.message || error); return Promise.reject(error); }
+      return Promise.resolve(result).then(
+        (value) => { window.__vdhOpenResult = 'resolved'; return value; },
+        (error) => { window.__vdhOpenResult = 'rejected:' + String(error?.message || error); throw error; },
+      );
+    };
+  });
   await openButton.click();
-  const calls = await waitFor(async () => { const value = await popup.evaluate(() => window.__vdhOpenSpy); return value.length ? value : null; }, { timeout: 4000, label: '打开文件从 popup 用户手势内调用 chrome.downloads.open' });
+  const calls = await waitFor(async () => { const value = await popup.evaluate(() => window.__vdhOpenCalls); return value.length ? value : null; }, { timeout: 4000, label: '打开文件从 popup 用户手势内调用原生 chrome.downloads.open' });
   assert.deepEqual(calls, [{ id: done.downloadId, userActive: true }]);
-  await waitFor(async () => await popup.locator('#toast').evaluate((el) => el.hidden) === true, { label: 'no error toast' });
-  console.log('PASS open-file calls chrome.downloads.open inside popup user gesture with the saved downloadId');
+  const result = await waitFor(async () => {
+    const value = await popup.evaluate(() => ({ result: window.__vdhOpenResult || null, toast: document.getElementById('toast').textContent || '', hidden: document.getElementById('toast').hidden }));
+    return value.result ? value : null;
+  }, { timeout: 6000, label: '原生 chrome.downloads.open 返回结果' });
+  assert.ok(!/downloads\.open|permission|权限/i.test(String(result.result) + ' ' + result.toast), 'native open must not fail on a missing downloads.open permission: ' + JSON.stringify(result));
+  console.log('PASS open-file calls native chrome.downloads.open inside popup gesture; manifest permission present; native result:', result.result);
 } finally { await app?.close(); await server?.close(); }
