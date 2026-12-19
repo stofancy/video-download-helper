@@ -66,7 +66,9 @@
     showOverlay = raw?.showOverlay !== false;
     overlayPreference = raw?.preferredQuality === 'smallest' ? 'smallest' : 'best';
     for (const record of records.values()) {
-      if (!showOverlay) { record.host.classList.remove('visible'); record.host.style.display = 'none'; }
+      record.button.disabled = !showOverlay || record.busy;
+      record.qualitySelect.disabled = !showOverlay || record.busy;
+      if (!showOverlay) { record.visible = false; record.host.classList.remove('visible'); record.host.style.display = 'none'; }
       else updatePosition(record);
     }
   }
@@ -118,7 +120,12 @@
       mediaKey: '', variants: [], variantsKey: '', variantsLoading: false, variantsRetryAt: 0, variantsRetryTimer: null, variantRequest: 0,
       selectedVariantId: null, variantsWanted: false,
     };
-    button.addEventListener('click', (event) => { event.preventDefault(); event.stopPropagation(); quickDownload(record); });
+    button.addEventListener('click', (event) => {
+      // Synthetic clicks from page scripts are untrusted; only a real user
+      // gesture (or equivalent browser input) may start a download.
+      if (!event.isTrusted) return;
+      event.preventDefault(); event.stopPropagation(); quickDownload(record);
+    });
     button.addEventListener('pointerdown', (event) => event.stopPropagation());
     button.addEventListener('mousedown', (event) => event.stopPropagation());
     button.addEventListener('touchstart', (event) => event.stopPropagation(), { passive: true });
@@ -147,7 +154,7 @@
   }
 
   function resetButton(record) {
-    record.busy = false; record.button.disabled = false; record.qualitySelect.disabled = false;
+    record.busy = false; record.button.disabled = !showOverlay; record.qualitySelect.disabled = !showOverlay;
     record.label.textContent = '保存视频';
   }
 
@@ -426,7 +433,7 @@
   }
 
   async function quickDownload(record) {
-    if (record.busy) return;
+    if (record.busy || !showOverlay) return;
     record.busy = true; record.button.disabled = true; record.qualitySelect.disabled = true; record.label.textContent = '正在加入…';
     try {
       const urls = collectVideoSources(record.video).map((item) => item.url);
@@ -439,9 +446,11 @@
           title: getVideoTitle(record.video, metadata()), variantId: record.selectedVariantId || null, mediaKey: record.mediaKey || null,
         },
       });
-      if (!response?.ok) throw new Error(response?.error?.message || '无法开始下载，请点击工具栏图标重试');
+      if (!response?.ok || response?.accepted === false) {
+        throw new Error(response?.error?.message || response?.job?.error?.message || '无法开始下载，请点击工具栏图标重试');
+      }
       record.label.textContent = '已加入下载';
-      showToast(record, selectedLabel ? `已开始保存 ${selectedLabel}。进度可在工具栏图标中查看。` : '已开始保存。进度可在工具栏图标中查看。', 'success');
+      showToast(record, selectedLabel ? `已加入下载 ${selectedLabel}。进度可在工具栏图标中查看。` : '已加入下载队列。进度可在工具栏图标中查看。', 'success');
       root.setTimeout(() => { if (record.video.isConnected) resetButton(record); }, 6000);
     } catch (error) {
       resetButton(record);

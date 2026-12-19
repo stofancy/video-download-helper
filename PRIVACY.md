@@ -1,6 +1,6 @@
 # 隐私说明（Video Download Helper 1.1.5）
 
-生效日期：2026-12-15；更新：2026-12-18（Bilibili / YouTube 条件适配、自用定位与会话级 Referer 规则）
+生效日期：2026-12-15；更新：2026-12-19（打开文件权限、启动回执与页面/消息来源边界；Bilibili / YouTube 条件适配）
 
 ## 摘要
 
@@ -26,12 +26,13 @@
 - **Bilibili CDN Referer**：部分 Bilibili CDN 要求页面来源。只有 Bilibili 任务真正开始执行时才使用 `chrome.declarativeNetRequest.updateSessionRules` 增加仅当前浏览器会话有效的规则；规则限定 `tabIds: [TAB_ID_NONE]`（只匹配不是来自标签页的请求，即扩展自身 fetch）与 `resourceTypes: [xmlhttprequest]`，只作用于公开 playurl 返回的计划内 CDN 主机，设置 `Referer: https://www.bilibili.com/`。不修改标签页/页面的网络请求，不持久化规则；任务结束且没有活跃 Bilibili 任务时删除会话规则，浏览器重启也会清除。
 - **截图/封面**：弹窗仅在页面提供了 HTTP(S) 封面时加载该封面作为缩略图，并设置 `referrerPolicy="no-referrer"`；不额外上传。
 - **没有远程代码**：所有 JavaScript 与媒体库都随扩展本地打包，不在运行时下载或 eval 远程脚本。
+- **页面触发与消息来源边界**：浮窗保存只响应 `isTrusted` 的真实用户手势；关闭悬浮按钮后按钮隐藏且禁用。内容脚本只能提交当前标签页的媒体快照/保存/画质请求；引擎事件只接受 offscreen 文档，设置与任务控制只接受扩展页面；来源不符的请求返回 `FORBIDDEN` 或被忽略。
 
 ## 权限说明
 
 | 权限 | 为什么需要 |
 | --- | --- |
-| `downloads` | 把完成的文件保存到 Chrome 下载目录、读取进度/完成/错误状态、打开或定位文件 |
+| `downloads`、`downloads.open` | 把完成的文件保存到 Chrome 下载目录、读取进度/完成/错误状态、定位文件；`downloads.open` 仅在用户点击「打开文件」时由 Chrome 打开已保存文件 |
 | `storage` | 在本机保存设置、临时检测状态和任务记录 |
 | `offscreen` | 使用无界面的扩展文档运行本地 HLS/DASH 解析、分片下载和文件合并 |
 | `webRequest` | 只读观察页面媒体请求，识别真实的直链、HLS 与 DASH 地址 |

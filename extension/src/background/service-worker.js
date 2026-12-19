@@ -31,6 +31,7 @@ let toolbarNotice = null;
 let toolbarNoticeTimer = null;
 const tabChangeTimers = new Map();
 const syncingDownloads = new Set();
+const pendingDownloadSyncs = new Set();
 const adoptingEngineOutput = new Set();
 
 function delay(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
@@ -280,6 +281,18 @@ async function enqueueJob(params) {
   return publicJob(getJob(job.id) || job);
 }
 
+// A launch receipt distinguishes "the request was processed" from "the job was
+// accepted". A known startup rejection still leaves its failed, retryable job
+// in the store, so callers must show the reason instead of a success notice.
+function launchReceipt(job) {
+  const rejected = !job || job.status === 'failed' || job.status === 'canceled';
+  if (!rejected) return { ok: true, accepted: true, job, error: null };
+  return {
+    ok: false, accepted: false, job: job || null,
+    error: job?.error || { code: 'LAUNCH_REJECTED', message: job?.status === 'canceled' ? '任务已取消，请重试。' : '下载未能开始，请重试。' },
+  };
+}
+
 async function startDownloadFromCandidate(tabId, url, variantId) {
   const safeUrl = normalizeHttpUrl(url);
   if (!safeUrl) return { ok: false, error: { code: 'INVALID_URL', message: '视频链接无效。' } };
@@ -307,7 +320,7 @@ async function startDownloadFromCandidate(tabId, url, variantId) {
     qualityShort: variant ? qualityShort(variant, settings.preferredQuality) : undefined,
     preference: settings.preferredQuality, settings,
   });
-  return { ok: true, job };
+  return launchReceipt(job);
 }
 
 function chromeDownload(options) {
@@ -480,7 +493,13 @@ function maybeClearBilibiliRefererRules() {
 }
 
 async function syncDownloadItem(job) {
-  if (!job?.downloadId || syncingDownloads.has(job.id)) return;
+  if (!job?.downloadId) return;
+  if (syncingDownloads.has(job.id)) {
+    // Coalesce events that arrive while a chrome.downloads.search is pending;
+    // dropping a terminal state event would leave the job stuck in saving.
+    pendingDownloadSyncs.add(job.id);
+    return;
+  }
   syncingDownloads.add(job.id);
   try {
     const [item] = await chrome.downloads.search({ id: job.downloadId });
@@ -512,7 +531,18 @@ async function syncDownloadItem(job) {
     emitJobsSoon();
   } catch (error) {
     await failJob(job.id, { code: 'DOWNLOAD_SYNC_FAILED', message: `无法读取下载进度：${String(error?.message || error).slice(0, 100)}` });
-  } finally { syncingDownloads.delete(job.id); }
+  } finally {
+    syncingDownloads.delete(job.id);
+    if (pendingDownloadSyncs.delete(job.id)) {
+      const latest = getJob(job.id);
+      if (latest?.downloadId && !TERMINAL_STATUSES.includes(latest.status)) {
+        setTimeout(() => {
+          const again = getJob(job.id);
+          if (again?.downloadId && !TERMINAL_STATUSES.includes(again.status)) syncDownloadItem(again).catch(() => {});
+        }, 0);
+      }
+    }
+  }
 }
 
 async function handleEngineProgress(message) {
@@ -605,7 +635,7 @@ async function retryDownloadJob(jobId) {
     mimeType: old.mimeType, ext: old.ext, variantId: old.source.variantId, variantLabel: old.source.variantLabel,
     qualityShort: q, preference: old.preference, settings,
   });
-  return { ok: true, job };
+  return launchReceipt(job);
 }
 
 function isStreamKind(kind) { return kind === MEDIA_KIND.HLS || kind === MEDIA_KIND.DASH; }
@@ -738,7 +768,7 @@ async function handleQuickDownload(tab, frameId, media) {
     // an explicit variantId still selects exactly what the user picked.
     preference: settings.preferredQuality || 'best', settings,
   });
-  return { ok: true, job };
+  return launchReceipt(job);
 }
 
 async function reconcileJobsOnStartup() {
@@ -792,6 +822,14 @@ async function reconcileJobsOnStartup() {
 async function handleMessage(message, sender) {
   await ready;
   const type = message.type;
+  if (!AUTHORIZED_MESSAGE_TYPES.has(type)) {
+    return { ok: false, error: { code: 'UNKNOWN_MESSAGE', message: '不支持的请求。' } };
+  }
+  if (type.startsWith('content.')) {
+    if (!isContentSender(sender)) return forbiddenSender();
+  } else if (!isExtensionUiSender(sender)) {
+    return forbiddenSender();
+  }
   if (type === 'content.mediaSnapshot') {
     if (sender?.tab?.id) await setDomSnapshot(sender.tab.id, sender.frameId || 0, message);
     return { ok: true };
@@ -841,11 +879,41 @@ async function handleMessage(message, sender) {
   return { ok: false, error: { code: 'UNKNOWN_MESSAGE', message: '不支持的请求。' } };
 }
 
+const EXTENSION_ORIGIN = chrome.runtime.getURL('');
+const OFFSCREEN_DOCUMENT_URL = chrome.runtime.getURL('src/offscreen/offscreen.html');
+const AUTHORIZED_MESSAGE_TYPES = new Set([
+  'content.mediaSnapshot', 'content.quickDownload', 'content.quickVariants', 'content.canQuickSave',
+  'jobs.list', 'jobs.clearFinished', 'jobs.remove', 'jobs.cancel', 'jobs.retry', 'jobs.show', 'jobs.open',
+  'settings.get', 'settings.set', 'page.rescan', 'page.getState', 'candidate.dismiss', 'media.inspect', 'download.start',
+]);
+
+function forbiddenSender() {
+  return { ok: false, error: { code: 'FORBIDDEN', message: '无权访问该扩展消息。' } };
+}
+
+function isContentSender(sender) {
+  return sender?.id === chrome.runtime.id && Boolean(sender?.tab?.id)
+    && /^https?:/i.test(String(sender.url || sender.tab.url || ''));
+}
+
+function isExtensionUiSender(sender) {
+  const url = String(sender?.url || '');
+  // options/popup opened in a normal tab still carry sender.tab (extension URL).
+  const tabUrl = String(sender?.tab?.url || '');
+  return sender?.id === chrome.runtime.id && url.startsWith(EXTENSION_ORIGIN) && url !== OFFSCREEN_DOCUMENT_URL
+    && (!sender?.tab || tabUrl.startsWith(EXTENSION_ORIGIN));
+}
+
+function isOffscreenSender(sender) {
+  return sender?.id === chrome.runtime.id && !sender?.tab && String(sender?.url || '') === OFFSCREEN_DOCUMENT_URL;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== 'string') return undefined;
   if (message.target === 'offscreen') return undefined;
   if (message.target === 'background') {
     if (message.type?.startsWith('engine.')) {
+      if (!isOffscreenSender(sender)) { sendResponse(forbiddenSender()); return false; }
       // Returning true keeps the MV3 message channel (and therefore this
       // worker) alive while the event handler persists output and calls the
       // downloads API. The offscreen sender awaits this response.

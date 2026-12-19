@@ -345,11 +345,14 @@ async function startDownload(candidate, variant, trigger) {
   state.busy.add(key); if (trigger) { trigger.disabled = true; trigger.classList.add('loading'); }
   try {
     const response = await send({ type: 'download.start', tabId: state.tabId, url: candidate.url, variantId: variant?.id || null });
-    if (!response?.ok) throw new Error(response?.error?.message || '无法开始下载');
     if (response.job) upsertJob(response.job);
+    if (!response?.ok || response?.accepted === false) {
+      if (response?.job?.id) { state.openTrayUrl = null; switchView('jobs'); renderJobs(); }
+      throw new Error(response?.error?.message || response?.job?.error?.message || '无法开始下载');
+    }
     state.openTrayUrl = null;
     switchView('jobs'); renderJobs();
-    showToast('已开始下载，进度会显示在“下载记录”中。', 'success');
+    showToast('已加入下载队列，进度会显示在“下载记录”中。', 'success');
     setTimeout(() => { refreshJobs().catch(() => {}); }, 220);
   } catch (error) {
     showToast(String(error?.message || '无法开始下载'), 'error');
@@ -503,8 +506,10 @@ async function onJobAction(action, jobId, trigger) {
       if (response.job) upsertJob(response.job); renderJobs(); showToast('已请求取消下载。');
     } else if (action === 'retry-job') {
       const response = await send({ type: 'jobs.retry', jobId });
-      if (!response?.ok) throw new Error(response?.error?.message || '重试失败');
-      if (response.job) upsertJob(response.job); renderJobs(); showToast('已重新开始下载。', 'success');
+      if (response.job) upsertJob(response.job);
+      renderJobs();
+      if (!response?.ok || response?.accepted === false) throw new Error(response?.error?.message || response?.job?.error?.message || '重试失败');
+      showToast('已加入下载队列，正在重试。', 'success');
       setTimeout(() => { refreshJobs().catch(() => {}); }, 200);
     } else if (action === 'remove-job') {
       const response = await send({ type: 'jobs.remove', jobId });

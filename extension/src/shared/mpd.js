@@ -33,14 +33,31 @@ export function parseByteRange(value) {
 
 export function expandDashTemplate(template, values = {}) {
   let result = String(template ?? '').replace(/\$\$/g, '\u0000');
-  result = result.replace(/\$([A-Za-z]+)(?:%0?(\d+)[dioxX])?\$/g, (match, name, width) => {
+  result = result.replace(/\$([A-Za-z]+)(?:%0?(\d+)([dioxX]))?\$/g, (match, name, width, spec) => {
     if (!(name in values)) return match;
     const value = values[name];
     if (value === null || value === undefined) return '';
-    if (width) return String(value).padStart(Number(width), '0');
-    return String(value);
+    let text = String(value);
+    if (spec) {
+      const numeric = Number(value);
+      if (Number.isFinite(numeric)) {
+        const radix = spec === 'x' || spec === 'X' ? 16 : spec === 'o' ? 8 : 10;
+        text = radix === 10 ? String(Math.trunc(numeric)) : Math.trunc(numeric).toString(radix);
+        if (spec === 'X') text = text.toUpperCase();
+      }
+    }
+    if (width) text = text.padStart(Number(width), '0');
+    return text;
   });
   return result.replace(/\u0000/g, '$');
+}
+
+function numericTemplateAttr(raw, fallback, { minimum = 0, integer = false } = {}) {
+  if (raw === null || raw === undefined || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < minimum) return fallback;
+  if (integer && !Number.isInteger(value)) return fallback;
+  return value;
 }
 
 function localName(node) { return node.localName || String(node.nodeName || '').split(':').pop(); }
@@ -134,9 +151,11 @@ function buildTimeline(templateAccess, timescale, startNumber, periodDuration, p
 function parseSegmentTemplate(templateAccess, repId, bandwidth, repBase, periodDuration) {
   const media = templateAccess.read('media');
   if (!media) return null;
-  const timescale = Number(templateAccess.read('timescale') || 1) || 1;
-  const startNumber = Number(templateAccess.read('startNumber') || 1) || 1;
-  const presentationTimeOffset = Number(templateAccess.read('presentationTimeOffset') || 0) || 0;
+  const rawTimescale = templateAccess.read('timescale');
+  const parsedTimescale = rawTimescale === null || rawTimescale === undefined || rawTimescale === '' ? NaN : Number(rawTimescale);
+  const timescale = Number.isFinite(parsedTimescale) && parsedTimescale > 0 ? parsedTimescale : 1;
+  const startNumber = numericTemplateAttr(templateAccess.read('startNumber'), 1, { minimum: 0, integer: true });
+  const presentationTimeOffset = numericTemplateAttr(templateAccess.read('presentationTimeOffset'), 0, { minimum: 0 });
   const initialization = templateAccess.read('initialization');
   const baseValues = { RepresentationID: repId, Bandwidth: bandwidth };
   let init = null;

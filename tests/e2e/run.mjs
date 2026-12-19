@@ -281,6 +281,11 @@ test('设置：预览、保存、关闭悬浮按钮、默认最小画质，并�
   await waitForBadge(sw, await findTabId(sw, '/direct.html'), '1');
   await page.locator('#hero').hover({ position: { x: 300, y: 120 } }); await page.waitForTimeout(400);
   assert.equal(await page.locator('.vdh-save').isVisible(), false, '关闭后不应出现悬浮按钮');
+  assert.equal(await page.locator('.vdh-save').isDisabled(), true, '关闭悬浮按钮后按钮应保持禁用');
+  const jobsBeforeDisabledProbe = (await getJobs(sw)).length;
+  await page.evaluate(() => document.querySelector('[data-vdh-overlay-host]').shadowRoot.querySelector('.vdh-save').click());
+  await page.waitForTimeout(200);
+  assert.equal((await getJobs(sw)).length, jobsBeforeDisabledProbe, '关闭悬浮按钮后页面脚本也不能触发下载');
   const hlsPage = await targetPage('hls.html', 'hls-pref');
   await hlsPage.waitForFunction(() => document.documentElement.dataset.fixtureReady === 'hls', undefined, { polling: 100, timeout: 10_000 });
   const hlsTab = await findTabId(sw, '/hls.html'); await waitForBadge(sw, hlsTab, '1');

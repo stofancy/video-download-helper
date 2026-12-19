@@ -65,6 +65,11 @@ try {
   assert.equal(await page.locator('.vdh-quality').inputValue(), '');
   await sleep(650);
   assert.equal(server.requests.length, requestsBeforeHover, '仅悬停视频不应触发清单/密钥/分片探测');
+  const beforeUntrusted = idsOf(await getJobs(sw));
+  await page.evaluate(() => document.querySelector('[data-vdh-overlay-host]').shadowRoot.querySelector('.vdh-save').click());
+  await sleep(300);
+  assert.equal((await getJobs(sw)).filter((job) => !beforeUntrusted.has(job.id)).length, 0, '页面脚本的不可信合成点击不得启动下载任务');
+  assert.equal(await page.evaluate(() => document.querySelector('[data-vdh-overlay-host]').shadowRoot.querySelector('.vdh-save').textContent), '保存视频', '不可信点击不得改变按钮状态');
   await focusQualityUntilLoaded(page);
   assert.equal(await page.locator('.vdh-quality').inputValue(), 'hls:1');
   assert.equal(await selectedText(page), '360p');

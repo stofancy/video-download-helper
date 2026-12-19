@@ -13,6 +13,7 @@
   },
   "permissions": [
     "downloads",
+    "downloads.open",
     "storage",
     "offscreen",
     "webRequest",
