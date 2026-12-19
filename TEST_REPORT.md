@@ -17,8 +17,8 @@
 | X 延迟到达的 HLS 映射（悬停早于清单） | `node tests/e2e/x-attribution.mjs` 延迟子场景 | **通过**：首次指针在覆盖层上悬停时无 HLS，断言不显示假按钮；1.5s 后页面才请求清单，不移动鼠标等待静默重试显现按钮，真实点击创建对应 @late_dev HLS 任务。v1.1.4 的持久 false 缓存会永久隐藏，v1.1.5 修复 |
 | Bilibili / YouTube 条件适配与边界（合成真实站点页面、本地媒体服务器） | `node tests/e2e/site-adapters.mjs` | **9 / 9 通过**：Bilibili 公开 DASH、DNR 限扩展且清理、Range 206、稳定键重试、试看拒绝、付费/充电标记但当前会话完整流可保存；YouTube HLS/自适应/渐进式成功与令牌过期重试、SABR/仅签名/机器人 0 候选/0 任务/0 媒体请求 |
 | 视频浮窗清晰度选择 | `node tests/e2e/overlay-quality.mjs` | **通过**：悬停只显示“最高/最小”占位且无新增探测请求；仅聚焦/移入/按下控件才加载选项；默认尊重 best/smallest 设置；显式选 180p 只下载低档；HTTP HLS 清单源按需加载；首次探测 503 后占位保留、服务恢复后重新聚焦可重试并保存成功 |
-| 打开文件用户手势 | `node tests/e2e/open-file.mjs` | **通过**：真实点击完成的「打开文件」，popup realm 记录 `chrome.downloads.open(savedDownloadId)` 且 `navigator.userActivation.isActive===true`；无错误 toast |
-| 超大 HLS 预算拦截 + 失败反馈 + 覆盖后重试 | `node tests/e2e/budget-guard.mjs` | **通过**：真实页面声明 4 Gbps × 3 s；默认 1 GB 时任务 `failed/SIZE_BUDGET_EXCEEDED`，工具栏红色 `!`，打开 popup 后清除；**0 个 `.ts` 请求、0 个文件**。通过真实 options 表单改为不限制并重试，下载分片并落盘 1 个可播放 H.264+AAC/640×360/3 s MP4 |
+| 打开文件用户手势与权限 | `node tests/e2e/open-file.mjs` | **通过**：manifest 声明 `downloads.open`；包裹原生 `chrome.downloads.open(savedDownloadId)` 记录调用（不再整体替换成 spy），断言在 popup 真实点击手势内、`navigator.userActivation.isActive===true` 且原生调用 `resolved`、无权限错误；同时验证扩展页面伪造 engine 事件返回 `FORBIDDEN` |
+| 超大 HLS 预算拦截 + 失败回执 + 覆盖后重试 | `node tests/e2e/budget-guard.mjs` | **通过**：真实页面声明 4 Gbps × 3 s；默认 1 GB 时任务 `failed/SIZE_BUDGET_EXCEEDED`，工具栏红色 `!`，打开 popup 后清除；**0 个 `.ts` 请求、0 个文件**。popup、浮窗及重试入口拒绝时均显示错误 toast（非成功文案）、保留可重试失败记录；解除预算后重试下载分片并落盘 1 个可播放 H.264+AAC/640×360/3 s MP4 |
 | 真实公网媒体探测 | 临时脚本（见 §5） | 读取 2 个真实清单；完整下载并转封装 1 条真实 HLS 点播；Bilibili 公开投稿 360p 完整下载并 ffprobe 验证；YouTube 真实页面触发机器人验证时确认 0 候选 / 0 任务 + 明确拒绝提示 |
 | Windows 已安装扩展冒烟（额外） | `VDH_CDP=… VDH_DOWNLOAD_DIR_WSL=… npm run test:installed` | **通过**：直链 / HLS 180p / DASH 分离轨均落盘；额外复现并覆盖了全新配置首次下载超时的重试路径（§3.4） |
 
@@ -148,7 +148,7 @@ E2E 的 `/late_dev/status/54321` 页面先只生成 blob video，1.5 秒后才 `
 
 修复：popup 的点击处理器在第一个 await 之前、仍在原生用户手势内直接调用 `chrome.downloads.open(savedDownloadId)`；service worker 不再转发打开动作。
 
-回归脚本：[open-file.mjs](tests/e2e/open-file.mjs)。真实走完浮层直链保存，打开 popup 下载记录，仅替换 popup realm 内的 `chrome.downloads.open` 为记录器（避免测试机真的拉起视频播放器）；真实点击「打开文件」，断言调用恰好一次、downloadId 等于任务保存的 ID、`navigator.userActivation.isActive === true`、无错误 toast。旧实现不会在 popup realm 调用，因而该测试会失败。
+回归脚本：[open-file.mjs](tests/e2e/open-file.mjs)。真实走完浮层直链保存，打开 popup 下载记录；断言 manifest 含 `downloads.open`，将原生 `chrome.downloads.open` 包裹为记录器（并非替换实现），真实点击「打开文件」，断言调用恰好一次、downloadId 等于任务保存的 ID、`navigator.userActivation.isActive === true` 且原生调用 resolved、无权限错误。此前只替换为 spy 的测试曾掩盖 manifest 缺少 `downloads.open` 权限。
 
 ### 3.8 长流媒体预算保护（v1.1.0）
 

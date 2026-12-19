@@ -18,12 +18,22 @@
 - 通用网络与 DOM 候选继续过滤 `googlevideo.com`，避免把 YouTube 分片或预览地址误报为可保存直链。
 - README、PRODUCT、ARCHITECTURE、PRIVACY、ROADMAP、TEST_REPORT、设置页权限与边界说明同步更新。
 
+### Fixed
+
+- **打开已保存文件补齐 `downloads.open` 权限**：manifest 新增权限，E2E 不再用整体替换的 spy 掩盖调用；测试断言权限存在并包裹调用原生 `chrome.downloads.open()`，确认在 popup 用户手势内执行且不因缺权限失败。
+- **真实启动回执**：popup、浮窗与重试入口消费统一 `{ok, accepted, job, error}`；预算拒绝等启动失败会保留失败任务和重试入口，并显示错误原因，不再弹出“已开始下载/已保存”等成功文案；成功提示改为“已加入下载队列”。
+- **HLS 失败重试单位**：MediaBunny `getRetryDelay` 以秒为单位，原 400ms 数值实际阻塞约 800 秒；改为最多两次 0.4s/0.8s 短重试。
+- **DASH 模板与分片边界**：`startNumber="0"` 不再被 `|| 1` 吞掉；DASH 模板支持 `%0Nd/i/o/x/X` 数制/补齐；`.aac` 直链不再因同时列入分片扩展名而死分类。
+- **下载完成事件并发**：`syncDownloadItem` 在一次查询进行中收到新的 `chrome.downloads` 变更时改为标记并合并重跑，不再丢弃终态事件导致任务卡在保存中。
+- **浮窗与消息安全边界**：浮窗保存只接受 `event.isTrusted` 的真实用户手势；关闭悬浮按钮时控件隐藏且禁用，页面脚本 `.click()` 无法启动任务。Service worker 与 offscreen 按 sender 类型校验消息：内容脚本/扩展 UI/offscreen 引擎事件互相隔离，伪造引擎事件或越权控制请求返回 `FORBIDDEN`/被忽略。
+
 ### Tests
 
 - 新增 `tests/e2e/overlay-quality.mjs`（真实 Chrome）：悬停仅显示“最高”占位且无新增探测请求；聚焦后加载 `360p/180p` 并默认最高，保存最高/显式 180p 均 ffprobe 校验；设置 smallest 后占位为“最小”，不打开控件直接保存产出 180p（`preference=smallest`）；HTTP HLS 清单源按需加载并保存 180p；首次探测 503 后占位/按钮保留，服务恢复重新进入聚焦可重试并保存成功。
 - 新增 `tests/e2e/site-adapters.mjs`（真实 Chrome 9/9）：Bilibili 公开 DASH 解析、两档画质、仅扩展请求且任务结束清理的 DNR Referer 规则（页面探针请求不被改写）、Range 206 分块/单轨下载、主镜像 503 回退、360p 精确下载，产物经 ffprobe 验证；接口重排后重试仍按稳定轨道键保存原 360p；试看片段拒绝；付费/充电标记但当前会话返回完整正片可正常保存；YouTube HLS/自适应/渐进式成功路径与清单令牌过期重试（任务只落盘规范页面 URL）、SABR-only/仅签名/机器人拒绝边界；仅打开页面不请求站点接口。
 - 实际消融（临时扩展副本）：去掉站点解析层 → Bilibili 目标用例因无候选失败；去掉 Referer 规则 → Bilibili 因 CDN 403 失败；去掉备用 URL 轮换 → Bilibili 因主镜像 503 失败；完整实现 9/9。
 - 真实公网探测：Bilibili 公开投稿 360p 完整下载成功（14,715,748 字节，ffprobe H.264 640×360 + AAC，212.31 s）；真实 YouTube 本环境返回机器人验证，确认 0 候选 / 0 任务 + 明确提示。
+- 安全与回执回归扩展：`filename-check.mjs` 改用真实 CDP 指针点击（不再调用不可信 `.click()`）；`overlay-quality.mjs` 断言页面脚本合成点击与关闭悬浮按钮均不产生任务；`open-file.mjs` 断言原生打开 API 与 `downloads.open` 权限，并验证扩展页面伪造 engine 事件被 `FORBIDDEN`；`budget-guard.mjs` 覆盖 popup/浮窗/重试的超预算拒绝，错误提示、失败记录与重试入口保留，正常解除限制后的重试仍产出可播放 MP4。
 
 ## [1.1.5] - 2026-12-18
 
