@@ -1,6 +1,6 @@
 # Third-party notices
 
-This project's own code is licensed under the MIT License (see [LICENSE](LICENSE)).
+This project's own code is licensed under the MIT + NO CLAUDE License (MITNC-1.0) (see [LICENSE](LICENSE)).
 
 ## Bundled at runtime
 

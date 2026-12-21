@@ -239,4 +239,4 @@ PRODUCT.md ARCHITECTURE.md TEST_REPORT.md PRIVACY.md
 
 ## 许可
 
-项目代码采用 [MIT License](LICENSE)。随扩展分发的 MediaBunny 采用 MPL-2.0，许可见 [`extension/vendor/MEDIABUNNY-LICENSE.txt`](extension/vendor/MEDIABUNNY-LICENSE.txt)；更多第三方说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+项目代码采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。随扩展分发的 MediaBunny 采用 MPL-2.0，许可见 [`extension/vendor/MEDIABUNNY-LICENSE.txt`](extension/vendor/MEDIABUNNY-LICENSE.txt)；更多第三方说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
