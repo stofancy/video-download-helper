@@ -13,6 +13,7 @@ function sanitizeStoredJob(raw) {
   if (!raw || typeof raw !== 'object' || !raw.id || !raw.source?.url) return null;
   const status = VALID_STATUSES.has(raw.status) ? raw.status : 'failed';
   const provider = raw.source.provider ? String(raw.source.provider).slice(0, 24) : null;
+  const backend = raw.source.backend === 'meetube' ? 'meetube' : null;
   const pageUrl = raw.source.pageUrl ? String(raw.source.pageUrl) : null;
   // Old YouTube HLS jobs persisted the signed hlsManifestUrl as source.url.
   // Provider jobs are durable only through their canonical page identity.
@@ -28,6 +29,8 @@ function sanitizeStoredJob(raw) {
       url: sourceUrl, variantId: raw.source.variantId ? String(raw.source.variantId) : null,
       variantLabel: raw.source.variantLabel ? String(raw.source.variantLabel) : null,
       pageUrl, provider,
+      backend, meetubeKey: raw.source.meetubeKey ? String(raw.source.meetubeKey).slice(0, 500) : null,
+      meetubeSince: Number.isFinite(Number(raw.source.meetubeSince)) ? Number(raw.source.meetubeSince) : 0,
     },
     siteHost: String(raw.siteHost || ''), tabId: Number.isInteger(raw.tabId) ? raw.tabId : null,
     downloadId: Number.isInteger(raw.downloadId) ? raw.downloadId : null,

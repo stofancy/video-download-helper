@@ -1,0 +1,20 @@
+services:
+  metube:
+    image: ghcr.io/alexta69/metube:latest
+    container_name: metube
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      # Required for browser extensions calling /add from chrome-extension:// origins.
+      - CORS_ALLOWED_ORIGINS=*
+      # Required when Clash Verge TUN / fake-IP is active with Docker Desktop.
+      - ALLOW_PRIVATE_ADDRESSES=true
+      - MAX_CONCURRENT_DOWNLOADS=3
+      # Route yt-dlp through the Windows Clash Verge mixed proxy. Inside a
+      # Docker Desktop Linux container, host.docker.internal reaches Clash's
+      # 127.0.0.1:7897 mixed-port; aria2c then uses 16 parallel connections.
+      # If your Clash mixed-port differs, change 7897 here and restart compose.
+      - 'YTDL_OPTIONS={"proxy":"http://host.docker.internal:7897","external_downloader":"aria2c","external_downloader_args":{"default":["--min-split-size=1M","--split=16","--max-connection-per-server=16","--file-allocation=none","--console-log-level=warn"]}}'
+    volumes:
+      - ./downloads/meetube:/downloads

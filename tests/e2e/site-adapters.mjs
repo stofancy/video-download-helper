@@ -89,6 +89,11 @@ function createMediaServer() {
       if (!file.startsWith(HLS_DIR) || !fs.existsSync(file)) return send(404, 'text/plain', Buffer.from('missing retry HLS fixture'));
       return send(200, relative.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t', fs.readFileSync(file));
     }
+    if (pathname === '/yt-hls-low/master.m3u8') {
+      // Deliberately exposes only 180p so the test proves adaptive DASH wins
+      // over a lower-quality HLS fallback when both are present.
+      return send(200, 'application/vnd.apple.mpegurl', Buffer.from('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=310000,AVERAGE-BANDWIDTH=290000,RESOLUTION=320x180,CODECS="avc1.42c01e,mp4a.40.2"\n/hls/lo/stream.m3u8\n'));
+    }
     if (pathname === '/mirror-ok/referer-probe') return send(200, 'text/plain', Buffer.from('probe-ok'));
     if (pathname.startsWith('/mirror-fail/') || pathname.startsWith('/mirror-ok/')) {
       // Mirrors require the site Referer; the extension's session DNR rule is
@@ -245,6 +250,13 @@ before(async () => {
   });
   const ytResponses = {
     YTHLSTEST01: ytPayload('YTHLSTEST01', 'YouTube HLS 合成测试', { hlsManifestUrl: mediaBase + '/hls/master.m3u8' }),
+    YTBOTH00001: ytPayload('YTBOTH00001', 'YouTube 自适应优先测试', {
+      hlsManifestUrl: mediaBase + '/yt-hls-low/master.m3u8',
+      adaptiveFormats: [
+        { itag: 134, mimeType: 'video/mp4; codecs="avc1.4D401E"', bitrate: 350253, width: 640, height: 360, fps: 30, qualityLabel: '360p', approxDurationMs: '3000', url: mediaBase + '/yt/video-360.m4s' },
+        { itag: 140, mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 130171, qualityLabel: 'tiny', approxDurationMs: '3021', url: mediaBase + '/yt/audio-140.m4s' },
+      ],
+    }),
     YTADAPT0001: ytPayload('YTADAPT0001', 'YouTube 自适应合成测试', { adaptiveFormats: [
       { itag: 134, mimeType: 'video/mp4; codecs="avc1.4D401E"', bitrate: 350253, width: 640, height: 360, fps: 30, qualityLabel: '360p', approxDurationMs: '3000', url: mediaBase + '/yt/video-360.m4s' },
       { itag: 395, mimeType: 'video/mp4; codecs="av01.0.05M.08"', bitrate: 180000, width: 640, height: 360, fps: 30, qualityLabel: '360p', approxDurationMs: '3000', url: mediaBase + '/yt/video-360-av1.m4s' },
@@ -257,6 +269,11 @@ before(async () => {
     YTSABR00001: ytPayload('YTSABR00001', 'YouTube SABR-only 合成测试', {
       serverAbrStreamingUrl: 'https://rr1---sn-test.googlevideo.com/videoplayback?expire=1&itag=0',
       adaptiveFormats: [{ itag: 133, mimeType: 'video/mp4; codecs="avc1.4D400C"', bitrate: 183848, width: 320, height: 240 }],
+    }),
+    YTSABRCIPH1: ytPayload('YTSABRCIPH1', 'YouTube SABR 与渐进签名混合测试', {
+      serverAbrStreamingUrl: 'https://rr1---sn-test.googlevideo.com/videoplayback?expire=1&itag=0',
+      adaptiveFormats: [{ itag: 137, mimeType: 'video/mp4; codecs="avc1.640028"', bitrate: 4334157, width: 1920, height: 1080, qualityLabel: '1080p' }],
+      formats: [{ itag: 18, mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', width: 640, height: 360, qualityLabel: '360p', signatureCipher: 's=abc&url=https%3A%2F%2Frr1---sn-test.googlevideo.com%2Fvideoplayback' }],
     }),
     YTSIGNA0001: ytPayload('YTSIGNA0001', 'YouTube 仅签名地址合成测试', {
       adaptiveFormats: [{ itag: 134, mimeType: 'video/mp4; codecs="avc1.4D401E"', bitrate: 350000, width: 640, height: 360, signatureCipher: 's=abcdef&sp=sig&url=https%3A%2F%2Frr1---sn-test.googlevideo.com%2Fvideoplayback' }],
@@ -540,6 +557,27 @@ test('YouTube 自适应：页面提供无签名直连音视频地址时，生成
   await popup.close(); await page.close();
 });
 
+test('YouTube 画质：同时提供低清 HLS 与更高自适应直连时，以自适应清单为准并保存最高档', { timeout: 90_000 }, async () => {
+  const page = await openSitePage('https://www.youtube.com/watch?v=YTBOTH00001', 'youtube-adaptive-over-hls');
+  const tabId = await findTabId(app.sw, 'YTBOTH00001');
+  const popup = await openPopup(app.context, app, tabId); observed.push(popup);
+  await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { timeout: 12_000, label: 'YouTube 自适应优先候选出现' });
+  const card = popup.locator('[data-testid=candidate-card]');
+  assert.equal(await card.getAttribute('data-kind'), 'dash', '有可保存的自适应清单时不应被低清 HLS 覆盖');
+  await popup.locator('[data-testid=toggle-variants]').click();
+  await waitFor(async () => (await popup.locator('[data-testid=variant-row]').count()) === 1, { timeout: 15_000, label: 'YouTube 自适应优先画质出现' });
+  const tray = await popup.locator('[data-testid=variant-panel]').innerText();
+  assert.ok(tray.includes('360p') && !tray.includes('180p'), '画质应来自自适应 360p 而不是 HLS 180p: ' + tray);
+  const before = idsOf(await getJobs(app.sw));
+  await popup.locator('[data-testid=download-variant]').first().click();
+  const job = await waitForNewJob(app.sw, before); const done = await waitForTerminalJob(app.sw, job.id, { timeout: 40_000 });
+  assert.equal(done.status, 'completed', JSON.stringify(done.error));
+  assert.equal(done.kind, 'dash'); assert.equal(done.source.provider, 'youtube');
+  assert.match(done.source.variantLabel, /^360p/);
+  assertFile(ffprobe(done.savedPath));
+  await popup.close(); await page.close();
+});
+
 test('YouTube 渐进式：formats 中无签名完整 MP4 也能走同一计划并保留内嵌音轨', { timeout: 90_000 }, async () => {
   const page = await openSitePage('https://www.youtube.com/watch?v=YTIMUXED001', 'youtube-progressive');
   const tabId = await findTabId(app.sw, 'YTIMUXED001');
@@ -562,9 +600,10 @@ test('YouTube 渐进式：formats 中无签名完整 MP4 也能走同一计划�
   await popup.close(); await page.close();
 });
 
-test('YouTube 诚实边界：SABR-only、仅签名地址与机器人验证都不伪造候选或任务', { timeout: 70_000 }, async () => {
+test('YouTube 失败路径：SABR-only、仅签名地址与机器人验证都返回明确原因且不创建候选或任务', { timeout: 70_000 }, async () => {
   const cases = [
     ['YTSABR00001', /SABR/, 'SABR-only'],
+    ['YTSABRCIPH1', /SABR/, 'SABR-with-progressive-cipher'],
     ['YTSIGNA0001', /签名/, 'signature-only'],
     ['YTBOTCHECK1', /机器人/, 'bot-check'],
   ];
@@ -572,11 +611,14 @@ test('YouTube 诚实边界：SABR-only、仅签名地址与机器人验证都不
     const page = await openSitePage('https://www.youtube.com/watch?v=' + id, 'youtube-' + label);
     const tabId = await findTabId(app.sw, id);
     const popup = await openPopup(app.context, app, tabId); observed.push(popup);
-    await waitFor(async () => await popup.locator('#empty-state').isVisible(), { timeout: 12_000, label: label + ' 空状态出现' });
+    await waitFor(async () => {
+      if (!(await popup.locator('#empty-state').isVisible())) return false;
+      return pattern.test(await popup.locator('#empty-state').innerText());
+    }, { timeout: 12_000, label: label + ' 空状态出现并展示具体原因' });
     assert.equal(await popup.locator('[data-testid=candidate-card]').count(), 0, label + ' 不得出现候选');
     const text = await popup.locator('#empty-state').innerText();
-    assert.match(text, pattern, label + ' 应展示真实原因: ' + text);
-    assert.match(text, /不会|无法/, label + ' 应说明不会绕过');
+    assert.match(text, pattern, label + ' 应展示具体原因: ' + text);
+    assert.match(text, /尚未实现|无法/, label + ' 应说明当前失败原因');
     const jobs = await getJobs(app.sw);
     assert.ok(!jobs.some((job) => String(job.source?.pageUrl || '').includes(id)), label + ' 不得创建下载任务');
     await popup.close(); await page.close();

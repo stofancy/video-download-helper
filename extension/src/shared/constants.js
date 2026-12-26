@@ -13,6 +13,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   showOverlay: true,
   preferredQuality: 'best',
   maxStreamMegabytes: 1024,
+  meetubeEnabled: false,
+  meetubeUrl: 'http://127.0.0.1:8081',
+  logLevel: 'info',
 });
 
 export const SETTINGS_LIMITS = Object.freeze({

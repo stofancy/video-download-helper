@@ -3,6 +3,49 @@ import { DEFAULT_SETTINGS, SETTINGS_LIMITS } from './constants.js';
 const ILLEGAL_FILENAME = /[<>:"/\\|?*\u0000-\u001f\u007f]/g;
 const RESERVED_WINDOWS_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 const TEMPLATE_TOKEN = /\{(title|domain|date|quality)\}/g;
+const X_GENERIC_PAGE_TITLE = /^(?:x|twitter|home\s*\/\s*x|home on x|x\.?\s+it[’']s what[’']s happening\s*\/\s*x|x\s*上的.*\/\s*x)$/i;
+
+function hostFromUrl(value) {
+  try { return new URL(value).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; }
+}
+
+function fallbackClock(date) {
+  const pad = (value) => String(value).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}-${pad(date.getSeconds())}`;
+}
+
+/**
+ * X exposes the page title "X" on timelines, and YouTube exposes "- YouTube".
+ * Those are site names, not video titles; never let them become the filename.
+ * Prefer the author/status identity available in the URL, then a local clock.
+ */
+export function resolveVideoTitle({ title, pageUrl, now = new Date() } = {}) {
+  const raw = String(title || '').replace(/\s+/g, ' ').trim();
+  const host = hostFromUrl(pageUrl);
+  const isX = /(^|\.)(x|twitter)\.com$/i.test(host);
+  const isYouTube = /(^|\.)youtube\.com$/i.test(host);
+  if (isX && (!raw || X_GENERIC_PAGE_TITLE.test(raw))) {
+    try {
+      const url = new URL(pageUrl);
+      const status = /^\/([^/]+)\/status\/(\d+)/.exec(url.pathname);
+      if (status) {
+        const handle = status[1];
+        if (handle && !['i', 'home', 'explore', 'search', 'notifications', 'messages', 'status'].includes(handle.toLowerCase())) return `@${handle} 的视频`;
+        return `X 视频 ${status[2]}`;
+      }
+    } catch { /* fall through to the clock */ }
+    return `X 视频 ${fallbackClock(now)}`;
+  }
+  if (isYouTube && (!raw || /^(?:-\s*)?youtube$/i.test(raw))) {
+    try {
+      const url = new URL(pageUrl);
+      const id = url.searchParams.get('v') || /^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]+)/.exec(url.pathname)?.[1] || '';
+      if (id) return `YouTube 视频 ${id}`;
+    } catch { /* fall through to the clock */ }
+    return `YouTube 视频 ${fallbackClock(now)}`;
+  }
+  return raw || `视频 ${fallbackClock(now)}`;
+}
 
 /**
  * Turn arbitrary page text into a single safe filename component.
@@ -54,7 +97,7 @@ export function buildDownloadPath({ title, ext, template, folder, quality, domai
   const baseTemplate = String(template || DEFAULT_SETTINGS.filenameTemplate);
   const rendered = applyTemplate(baseTemplate, {
     title: safeTitle,
-    domain: String(domain || '').replace(/^www\./, ''),
+    domain: String(domain || '').trim().replace(/^www\./i, '').toLowerCase(),
     date: formatDateStamp(now),
     quality: String(quality || ''),
   });

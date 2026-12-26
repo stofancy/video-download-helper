@@ -5,6 +5,9 @@ import { MEDIA_KIND } from '../shared/constants.js';
 import { normalizeHttpUrl, pickDefaultVariant, sortVariants } from '../shared/media.js';
 import { parseMpd } from '../shared/mpd.js';
 import { chooseBudgetVariant, evaluateStreamBudget } from '../shared/budget.js';
+import { initLoggerFromStorage, logError, logInfo, logSafeUrl } from '../shared/logger.js';
+
+initLoggerFromStorage();
 
 const FETCH_TIMEOUT_MS = 30_000;
 const INSPECT_TIMEOUT_MS = 25_000;
@@ -93,6 +96,8 @@ async function drainQueue() {
       const entry = jobs.get(id);
       if (!entry || entry.cancelRequested) continue;
       active = entry; entry.state = 'running';
+      const jobStarted = performance.now();
+      logInfo('engine', 'job start', { jobId: id, kind: entry.spec.kind, variantId: entry.spec.variantId || null, preference: entry.spec.preference || 'best', url: logSafeUrl(entry.spec.url) });
       notify({ type: 'engine.progress', jobId: id, progress: 0.01, stage: 'preparing' });
       const context = createContext(entry);
       try {
@@ -104,12 +109,14 @@ async function drainQueue() {
         const previous = blobs.get(id); if (previous) releaseBlob(id);
         const timer = setTimeout(() => releaseBlob(id), BLOB_TTL_MS);
         blobs.set(id, { url: blobUrl, blob, timer, duration: result.duration ?? null, quality: result.quality || null });
+        logInfo('engine', 'job completed', { jobId: id, kind: entry.spec.kind, bytes: blob.size, elapsedMs: Math.round(performance.now() - jobStarted), quality: result.quality || null });
         notify({ type: 'engine.completed', jobId: id, blobUrl, byteLength: blob.size, mimeType: blob.type, duration: result.duration ?? null, quality: result.quality || null });
       } catch (error) {
         if (entry.cancelRequested || entry.controller.signal.aborted || error?.code === 'CANCELED') {
           notify({ type: 'engine.canceled', jobId: id });
         } else {
           console.error('[VDH engine] job failed', id, error);
+          logError('engine', 'job failed', { jobId: id, kind: entry.spec.kind, code: error?.code || 'ENGINE_ERROR', error: String(error?.message || error).slice(0, 220), elapsedMs: Math.round(performance.now() - jobStarted) });
           notify({ type: 'engine.failed', jobId: id, error: publicError(error), debug: String(error?.stack || error).slice(0, 3000) });
         }
       } finally {
@@ -254,6 +261,8 @@ async function checkStreamBudget(message) {
 }
 
 async function inspectHls(url) {
+  const started = performance.now();
+  logInfo('hls', 'inspect start', { url: logSafeUrl(url) });
   const input = new Input(hlsSource(url));
   const timer = setTimeout(() => { try { input.dispose(); } catch { /* noop */ } }, INSPECT_TIMEOUT_MS);
   try {
@@ -286,8 +295,10 @@ async function inspectHls(url) {
     }
     const sorted = sortVariants(variants);
     const duration = sorted.find((item) => Number.isFinite(item.duration) && item.duration > 0)?.duration ?? null;
+    logInfo('hls', 'inspect done', { ms: Math.round(performance.now() - started), variants: sorted.length, top: sorted.slice(0, 4).map((item) => `${item.width}x${item.height}@${Math.round(item.bandwidth / 1000)}kbps`), duration });
     return { ok: true, kind: MEDIA_KIND.HLS, variants: sorted, duration };
   } catch (error) {
+    logError('hls', 'inspect failed', { ms: Math.round(performance.now() - started), code: error?.code || 'INSPECT_FAILED', error: String(error?.message || error).slice(0, 180) });
     if (input.disposed) throw new EngineError('NETWORK_ERROR', '读取 HLS 清单超时或链接已失效');
     throw error;
   } finally {
@@ -297,11 +308,14 @@ async function inspectHls(url) {
 }
 
 async function convertHls(spec, context) {
+  const started = performance.now();
   const input = new Input(hlsSource(spec.url));
   let conversion = null;
+  logInfo('hls', 'convert start', { jobId: spec.id, request: spec.variantId || spec.preference || 'best', url: logSafeUrl(spec.url) });
   context.onCancel(async () => { try { input.dispose(); } catch { /* noop */ } try { await conversion?.cancel(); } catch { /* noop */ } });
   try {
     const { videos, audios } = await readHlsTracks(input);
+    logInfo('hls', 'tracks loaded', { jobId: spec.id, ms: Math.round(performance.now() - started), videos: videos.length, audios: audios.length });
     context.checkAbort();
     if (!videos.length) throw new EngineError('HLS_NO_VIDEO', 'HLS 清单中没有视频轨道');
     let chosen = null;
@@ -326,6 +340,11 @@ async function convertHls(spec, context) {
     let audioTrack = await chosen.getPrimaryPairableAudioTrack().catch(() => null);
     if (!audioTrack && audios.length === 1 && chosen.canBePairedWith(audios[0])) audioTrack = audios[0];
     const duration = await chosen.getDurationFromMetadata().catch(() => null);
+    const [chosenWidth, chosenHeight, chosenCodec, audioCodec] = await Promise.all([
+      chosen.getDisplayWidth().catch(() => 0), chosen.getDisplayHeight().catch(() => 0), chosen.getCodecParameterString().catch(() => null),
+      audioTrack ? audioTrack.getCodecParameterString().catch(() => null) : Promise.resolve(null),
+    ]);
+    logInfo('hls', 'track selected', { jobId: spec.id, width: chosenWidth, height: chosenHeight, videoCodec: chosenCodec || '', audioCodec: audioCodec || '', durationSec: Number.isFinite(duration) ? Math.round(duration * 10) / 10 : null, ms: Math.round(performance.now() - started) });
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
     conversion = await Conversion.init({
       input, output, tracks: 'all',
@@ -336,18 +355,32 @@ async function convertHls(spec, context) {
     if (!conversion.isValid || !conversion.utilizedTracks.some((track) => track.id === chosen.id)) {
       throw new EngineError('UNSUPPORTED_FORMAT', '当前浏览器无法将这种 HLS 编码合并为 MP4');
     }
-    conversion.onProgress = (value) => context.reportProgress(0.02 + Math.max(0, Math.min(1, value)) * 0.92, 'processing');
+    logInfo('hls', 'conversion ready', { jobId: spec.id, ms: Math.round(performance.now() - started), utilized: conversion.utilizedTracks.length, discarded: conversion.discardedTracks.length });
+    let loggedStep = 0;
+    conversion.onProgress = (value) => {
+      const clamped = Math.max(0, Math.min(1, value));
+      context.reportProgress(0.02 + clamped * 0.92, 'processing');
+      const step = Math.floor(clamped * 4);
+      if (step > loggedStep || (clamped >= 1 && loggedStep < 4)) {
+        loggedStep = Math.max(step, 1);
+        logInfo('hls', 'convert progress', { jobId: spec.id, percent: Math.round(clamped * 1000) / 10, elapsedMs: Math.round(performance.now() - started) });
+      }
+    };
     await conversion.execute();
     context.checkAbort();
     if (!output.target.buffer || output.target.buffer.byteLength === 0) throw new EngineError('EMPTY_OUTPUT', '合并后的文件为空');
     context.reportProgress(0.98, 'processing');
-    const [chosenWidth, chosenHeight, chosenBitrate] = await Promise.all([
+    const [finalWidth, finalHeight, chosenBitrate] = await Promise.all([
       chosen.getDisplayWidth().catch(() => 0), chosen.getDisplayHeight().catch(() => 0), chosen.getBitrate().catch(() => 0),
     ]);
+    logInfo('hls', 'convert done', { jobId: spec.id, bytes: output.target.buffer.byteLength, width: finalWidth, height: finalHeight, elapsedMs: Math.round(performance.now() - started) });
     return {
       bytes: output.target.buffer, mimeType: 'video/mp4', duration: Number.isFinite(duration) ? duration : null,
-      quality: { id: `hls:${chosen.number}`, width: chosenWidth, height: chosenHeight, bandwidth: Number(chosenBitrate) || 0 },
+      quality: { id: `hls:${chosen.number}`, width: finalWidth, height: finalHeight, bandwidth: Number(chosenBitrate) || 0 },
     };
+  } catch (error) {
+    logError('hls', 'convert failed', { jobId: spec.id, code: error?.code || 'CONVERT_FAILED', error: String(error?.message || error).slice(0, 200), elapsedMs: Math.round(performance.now() - started) });
+    throw error;
   } finally {
     try { input.dispose(); } catch { /* noop */ }
   }
@@ -392,9 +425,13 @@ function dashVariant(period, videoRep) {
 }
 
 async function inspectDash(url, plan = null) {
+  const started = performance.now();
+  logInfo('dash', 'inspect start', { url: plan ? '(inline plan)' : logSafeUrl(url) });
   const { period } = plan ? { period: planPeriod(plan) } : await loadMpd(url, undefined);
   const variants = period.video.map((rep) => dashVariant(period, rep));
-  return { ok: true, kind: MEDIA_KIND.DASH, variants: sortVariants(variants), duration: Number.isFinite(period.duration) ? period.duration : null };
+  const sorted = sortVariants(variants);
+  logInfo('dash', 'inspect done', { ms: Math.round(performance.now() - started), variants: sorted.length, top: sorted.slice(0, 4).map((item) => `${item.width}x${item.height}@${Math.round(item.bandwidth / 1000)}kbps`), duration: Number.isFinite(period.duration) ? period.duration : null });
+  return { ok: true, kind: MEDIA_KIND.DASH, variants: sorted, duration: Number.isFinite(period.duration) ? period.duration : null };
 }
 
 function planPeriod(plan) {
@@ -596,6 +633,8 @@ async function downloadRepresentation(rep, signal, onUnit) {
 }
 
 async function convertDash(spec, context) {
+  const started = performance.now();
+  logInfo('dash', 'convert start', { jobId: spec.id, request: spec.variantId || spec.preference || 'best', url: spec.plan ? '(inline plan)' : logSafeUrl(spec.url) });
   const { period } = spec.plan ? { period: planPeriod(spec.plan) } : await loadMpd(spec.url, context.signal);
   context.checkAbort();
   let videoRep = null; let audioRep = null;
@@ -611,6 +650,7 @@ async function convertDash(spec, context) {
   }
   if (!videoRep) throw new EngineError('DASH_NO_VIDEO', 'DASH 清单中没有可保存的视频轨道');
   audioRep = pickBestAudio(period.audio);
+  logInfo('dash', 'tracks selected', { jobId: spec.id, video: { id: dashVariant(period, videoRep).id, width: videoRep.width, height: videoRep.height, codecs: videoRep.codecs, bandwidth: videoRep.bandwidth }, audio: audioRep ? { codecs: audioRep.codecs, bandwidth: audioRep.bandwidth } : null, durationSec: Number.isFinite(period.duration) ? Math.round(period.duration * 10) / 10 : null, ms: Math.round(performance.now() - started) });
   const videoUnits = planRepresentationUnits(videoRep); const audioUnits = audioRep ? planRepresentationUnits(audioRep) : 0;
   const totalUnits = videoUnits + audioUnits;
   const contributions = { video: 0, audio: 0 };
@@ -634,6 +674,7 @@ async function convertDash(spec, context) {
     videoBlob = videoResult; audioBlob = audioResult || null;
   } finally { context.signal.removeEventListener('abort', onAbort); }
   context.checkAbort();
+  logInfo('dash', 'tracks downloaded', { jobId: spec.id, videoBytes: videoBlob?.size || 0, audioBytes: audioBlob?.size || 0, elapsedMs: Math.round(performance.now() - started) });
   context.reportProgress(0.62, 'processing');
   const videoInput = new Input({ source: new BlobSource(videoBlob), formats: ALL_FORMATS });
   let audioInput = audioBlob ? new Input({ source: new BlobSource(audioBlob), formats: ALL_FORMATS }) : null;
@@ -676,7 +717,9 @@ async function convertDash(spec, context) {
     if (aConv && (!aConv.isValid || !aConv.utilizedTracks.length)) {
       throw new EngineError('UNSUPPORTED_FORMAT', '当前浏览器无法将这种 DASH 音频编码合并为 MP4');
     }
+    logInfo('dash', 'conversion ready', { jobId: spec.id, videoUtilized: vConv.utilizedTracks.length, audioUtilized: aConv?.utilizedTracks.length || 0, elapsedMs: Math.round(performance.now() - started) });
     let vProgress = 0; let aProgress = 0;
+    let loggedStep = 0;
     const updateMux = () => {
       let combined;
       if (aConv) {
@@ -685,6 +728,11 @@ async function convertDash(spec, context) {
         combined = (vProgress * vWeight + aProgress * aWeight) / (vWeight + aWeight);
       } else combined = vProgress;
       context.reportProgress(0.64 + Math.max(0, Math.min(1, combined)) * 0.33, 'processing');
+      const step = Math.floor(combined * 4);
+      if (step > loggedStep || (combined >= 0.995 && loggedStep < 4)) {
+        loggedStep = Math.max(step, 1);
+        logInfo('dash', 'mux progress', { jobId: spec.id, percent: Math.round(combined * 1000) / 10, elapsedMs: Math.round(performance.now() - started) });
+      }
     };
     vConv.onProgress = (progress) => { vProgress = progress; updateMux(); };
     if (aConv) aConv.onProgress = (progress) => { aProgress = progress; updateMux(); };
@@ -694,10 +742,14 @@ async function convertDash(spec, context) {
     context.checkAbort();
     if (!output.target.buffer || output.target.buffer.byteLength === 0) throw new EngineError('EMPTY_OUTPUT', '合并后的文件为空');
     context.reportProgress(0.98, 'processing');
+    logInfo('dash', 'convert done', { jobId: spec.id, bytes: output.target.buffer.byteLength, elapsedMs: Math.round(performance.now() - started) });
     return {
       bytes: output.target.buffer, mimeType: 'video/mp4', duration: Number.isFinite(videoDuration) ? videoDuration : (Number.isFinite(period.duration) ? period.duration : null),
       quality: { id: dashVariant(period, videoRep).id, width: videoRep.width, height: videoRep.height, bandwidth: (Number(videoRep.bandwidth) || 0) + (Number(audioRep?.bandwidth) || 0) },
     };
+  } catch (error) {
+    logError('dash', 'convert failed', { jobId: spec.id, code: error?.code || 'CONVERT_FAILED', error: String(error?.message || error).slice(0, 200), elapsedMs: Math.round(performance.now() - started) });
+    throw error;
   } finally {
     try { videoInput.dispose(); } catch { /* noop */ }
     try { audioInput?.dispose(); } catch { /* noop */ }

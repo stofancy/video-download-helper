@@ -531,15 +531,65 @@
     return value;
   }
 
+  function xStatusIdentity() {
+    const match = /^\/([^/]+)\/status\/(\d+)/.exec(location.pathname);
+    const rawHandle = match?.[1] || '';
+    const handle = rawHandle && !['home', 'explore', 'search', 'i', 'notifications', 'messages', 'status'].includes(rawHandle.toLowerCase()) ? rawHandle : '';
+    return { handle, statusId: match?.[2] || '' };
+  }
+
+  function xHasTweetContent(node) {
+    return Boolean(node?.querySelector?.('[data-testid="tweetText"], [data-testid="User-Name"]'));
+  }
+
   function getXContextScope(video) {
     const host = location.hostname.toLowerCase();
     if (!/(^|\.)(x|twitter)\.com$/.test(host)) return null;
     const article = video.closest('article') || video.closest('[data-testid="tweet"]');
     if (article) return article;
-    // Some focused tweet layouts portal the video outside the article. Only on
-    // a permalink is it safe to borrow the single conversation's copy; on a
-    // timeline that would misattribute the first tweet to every video.
-    return /^\/[^/]+\/status\/\d+/.test(location.pathname) ? document : null;
+    // X can portal the <video> out of its tweet article (timeline media layer
+    // or focused video dialog). A dialog with tweet copy is already scoped;
+    // otherwise use the tweet containing this video's status id, or the
+    // article rectangle under the video. Never borrow the first timeline tweet.
+    const dialog = video.closest('[role="dialog"]');
+    if (dialog && xHasTweetContent(dialog)) return dialog;
+    const { statusId } = xStatusIdentity();
+    const articles = [...new Set(document.querySelectorAll('article, [data-testid="tweet"]'))];
+    if (statusId) {
+      const matching = articles.find((node) => [...node.querySelectorAll('a[href]')].some((link) => {
+        const href = String(link.getAttribute('href') || '');
+        return href.includes(`/status/${statusId}`) && xHasTweetContent(node);
+      }));
+      if (matching) return matching;
+    }
+    const videoRect = video.getBoundingClientRect();
+    if (videoRect.width > 0 && videoRect.height > 0) {
+      let best = null; let bestArea = 0;
+      for (const node of articles) {
+        const rect = node.getBoundingClientRect();
+        const width = Math.max(0, Math.min(videoRect.right, rect.right) - Math.max(videoRect.left, rect.left));
+        const height = Math.max(0, Math.min(videoRect.bottom, rect.bottom) - Math.max(videoRect.top, rect.top));
+        const area = width * height;
+        if (area > bestArea) { best = node; bestArea = area; }
+      }
+      // Require a substantial overlap so a floating mini-player parked over a
+      // list cannot be attributed to an unrelated tweet underneath it.
+      if (best && bestArea >= videoRect.width * videoRect.height * 0.25) return best;
+    }
+    if (dialog) return dialog;
+    // Legacy focused layouts: only a single-status permalink may borrow the
+    // page's conversation context; timelines must not guess.
+    return statusId ? document : null;
+  }
+
+  function xFallbackTitle(video) {
+    const { handle, statusId } = xStatusIdentity();
+    if (handle) return `@${handle} 的视频`;
+    if (statusId) return `X 视频 ${statusId}`;
+    const source = String(video?.currentSrc || video?.src || '');
+    let hash = 2166136261;
+    for (const char of `${location.pathname}|${source}`) { hash ^= char.charCodeAt(0); hash = Math.imul(hash, 16777619) >>> 0; }
+    return `X 视频 ${hash.toString(36).slice(0, 8)}`;
   }
 
   function getVideoTitle(video, pageMeta) {
@@ -553,13 +603,16 @@
       let handle = [...(article?.querySelectorAll('[data-testid="User-Name"] a[href^="/"]') || [])]
         .map((link) => String(link.getAttribute('href') || '').split('/')[1] || '')
         .find((value) => value && !['home', 'explore', 'search', 'i', 'notifications', 'messages'].includes(value));
-      if (!handle) { const own = /^\/([^/]+)\/status\/\d+/.exec(location.pathname); if (own) handle = own[1]; }
+      if (!handle) handle = xStatusIdentity().handle;
       if (clean(text)) {
         const compact = clean(text);
         const summary = [...compact].length > 110 ? `${[...compact].slice(0, 108).join('').trimEnd()}…` : compact;
         return `${handle ? `@${handle}：` : ''}${summary}`.slice(0, 200);
       }
       if (handle) return `@${handle} 的视频`;
+      // "X" is the site name, not a video title. Keep unattributed X rows
+      // distinct instead of saving every one of them as X.mp4.
+      return xFallbackTitle(video);
     }
     if (/(^|\.)youtube\.com$/.test(host)) {
       const title = document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title yt-formatted-string, h1 yt-formatted-string')?.textContent;

@@ -256,6 +256,10 @@ test('设置：预览、保存、关闭悬浮按钮、默认最小画质，并�
   const options = await openPage(app.context, `chrome-extension://${app.extensionId}/src/options/options.html`, { width: 1120, height: 900 });
   await options.emulateMedia({ colorScheme: 'light' });
   await waitFor(async () => (await options.locator('#filenameTemplate').inputValue()) === '{title}', { label: '设置加载完成' });
+  assert.equal(await options.locator('#logLevel').inputValue(), 'info', '默认日志级别应为 INFO');
+  await waitFor(async () => !(await options.locator('#logs-status').innerText()).startsWith('共 0 条'), { timeout: 6000, label: '诊断日志可见' });
+  const diagnosticText = await options.locator('#logs-view').innerText();
+  assert.match(diagnosticText, /INFO/); assert.match(diagnosticText, /\[(job|engine|hls|dash)\]/);
   await options.screenshot({ path: path.join(SHOTS, 'options-light.png'), fullPage: true, animations: 'disabled', timeout: 12_000 });
   await options.locator('#downloadFolder').fill('Clips/2026');
   await options.locator('#filenameTemplate').fill('{title} · {quality}');
@@ -263,7 +267,7 @@ test('设置：预览、保存、关闭悬浮按钮、默认最小画质，并�
   await options.locator('.token[data-token="{domain}"]').click();
   assert.ok((await options.locator('#filenameTemplate').inputValue()).includes('{domain}'), '点击变量按钮应插入模板');
   await options.locator('#filenameTemplate').fill('{title} · {quality}');
-  const switches = options.locator('label.switch'); assert.equal(await switches.count(), 2);
+  const switches = options.locator('label.switch'); assert.equal(await switches.count(), 3);
   await switches.first().click(); // showOverlay -> false
   assert.equal(await options.locator('#showOverlay').isChecked(), false);
   await options.locator('input[name="preferredQuality"][value="smallest"]').check({ force: true });
@@ -271,8 +275,11 @@ test('设置：预览、保存、关闭悬浮按钮、默认最小画质，并�
   await options.locator('#save-btn').click();
   await waitFor(async () => (await options.locator('#save-status').textContent()).includes('已保存'), { label: '设置保存成功' });
   const saved = await getSettings(sw);
-  assert.deepEqual(saved, { downloadFolder: 'Clips/2026', filenameTemplate: '{title} · {quality}', askWhereToSave: false, showOverlay: false, preferredQuality: 'smallest', maxStreamMegabytes: 512 });
-  await waitFor(async () => await options.locator('#options-toast').isHidden(), { timeout: 5000, label: '设置提示自动消失' });
+  assert.deepEqual(saved, { downloadFolder: 'Clips/2026', filenameTemplate: '{title} · {quality}', askWhereToSave: false, showOverlay: false, preferredQuality: 'smallest', maxStreamMegabytes: 512, meetubeEnabled: false, meetubeUrl: 'http://127.0.0.1:8081', logLevel: 'info' });
+  // Reload deterministically for the dark screenshot instead of depending on a
+  // background tab's toast timer (Chrome throttles timers when many suites run).
+  await options.reload({ waitUntil: 'domcontentloaded' });
+  await waitFor(async () => (await options.locator('#downloadFolder').inputValue()) === 'Clips/2026', { timeout: 8000, label: '已保存的设置重新加载' });
   await options.emulateMedia({ colorScheme: 'dark' }); await options.waitForTimeout(150);
   await options.screenshot({ path: path.join(SHOTS, 'options-dark.png'), fullPage: true, animations: 'disabled', timeout: 12_000 });
   await closePage(options);
@@ -331,7 +338,7 @@ test('恢复默认设置，并验证深色弹窗与清理历史不会删除文�
   assert.equal(await options.locator('#filename-preview').textContent(), 'Video Download Helper/山野与落日 · 第一集.mp4');
   await options.locator('#save-btn').click();
   await waitFor(async () => (await options.locator('#save-status').textContent()).includes('已保存'), { label: '恢复默认并保存' });
-  assert.deepEqual(await getSettings(sw), { downloadFolder: 'Video Download Helper', filenameTemplate: '{title}', askWhereToSave: false, showOverlay: true, preferredQuality: 'best', maxStreamMegabytes: 1024 });
+  assert.deepEqual(await getSettings(sw), { downloadFolder: 'Video Download Helper', filenameTemplate: '{title}', askWhereToSave: false, showOverlay: true, preferredQuality: 'best', maxStreamMegabytes: 1024, meetubeEnabled: false, meetubeUrl: 'http://127.0.0.1:8081', logLevel: 'info' });
   await closePage(options);
   const page = await targetPage('direct.html', 'direct-dark'); const tabId = await findTabId(sw, '/direct.html'); await waitForBadge(sw, tabId, '1');
   const popup = await popupFor(tabId, { colorScheme: 'dark' });

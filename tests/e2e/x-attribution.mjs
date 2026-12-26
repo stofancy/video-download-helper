@@ -80,7 +80,10 @@ try {
   const lateVisible = await waitFor(async () => await latePage.evaluate(() => document.querySelector('[data-vdh-overlay-host]')?.classList.contains('visible') === true), { timeout: 5000, label: 'sticky-false hover recovered after HLS mapping arrived' });
   assert.equal(lateVisible, true);
   await latePage.locator('.vdh-save').click({ force: true });
-  const lateJobs = await sw.evaluate(async () => { const stored = await chrome.storage.local.get('vdh.jobs.v1'); return stored['vdh.jobs.v1'] || []; });
-  assert.ok(lateJobs.some((item) => item.kind === 'hls' && item.title.includes('@late_dev')), JSON.stringify(lateJobs.map((item) => item.title)));
+  const lateJob = await waitFor(async () => {
+    const lateJobs = await sw.evaluate(async () => { const stored = await chrome.storage.local.get('vdh.jobs.v1'); return stored['vdh.jobs.v1'] || []; });
+    return lateJobs.find((item) => item.kind === 'hls' && item.title.includes('@late_dev')) || null;
+  }, { timeout: 8000, label: '点击延迟映射视频的悬浮按钮创建并持久化 @late_dev 任务' });
+  assert.equal(lateJob.kind, 'hls');
   console.log('PASS synthetic X timeline attributed three opaque videos, overlay click downloaded matching stream, focused fallback attributed solo tweet, delayed HLS mapping recovered hover');
 } finally { await app.close(); }

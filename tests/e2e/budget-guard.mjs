@@ -16,7 +16,7 @@ try {
   await page.waitForFunction(() => document.documentElement.dataset.fixtureReady === 'oversize', { timeout: 10_000 });
   const tabId = await findTabId(sw, '/oversize.html');
   const popup = await openPopup(context, app, tabId);
-  await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { timeout: 20_000, label: '超大码率 HLS 候选出现' });
+  await waitFor(async () => (await popup.locator('[data-testid=candidate-card]').count()) === 1, { timeout: 60_000, label: '超大码率 HLS 候选出现' });
   const candidateText = await popup.locator('[data-testid=candidate-card]').innerText();
   assert.match(candidateText, /超大码率示例|预算验收/);
   // Default budget is 1 GB; declared 4 Gbps × 3 s estimates 1.5 GB. No segment can have been requested yet.

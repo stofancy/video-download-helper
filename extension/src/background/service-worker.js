@@ -5,7 +5,9 @@ import { normalizeSettings } from '../shared/settings.js';
 import {
   chooseExtension, hostnameOf, isValidVariantId, normalizeHttpUrl, sortVariants, variantLabel as makeVariantLabel,
 } from '../shared/media.js';
-import { buildDownloadPath, sanitizeFilename } from '../shared/naming.js';
+import { buildDownloadPath, resolveVideoTitle, sanitizeFilename } from '../shared/naming.js';
+import { buildMeTubeAddPayload, buildNetscapeCookieText, findMeTubeItem, meetubeErrorMessage, meetubeProgress, meetubeVariants } from '../shared/meetube.js';
+import { meetubeAdd, meetubeCookieStatus, meetubeDelete, meetubeHistory, meetubeUploadCookies, meetubeVersion } from './metube.js';
 import {
   ACTIVE_BADGE_COLOR, DEFAULT_ACTION_TITLE, FAILURE_BADGE_COLOR, IDLE_BADGE_COLOR, SUCCESS_BADGE_COLOR, summarizeToolbar,
 } from '../shared/toolbar.js';
@@ -21,8 +23,9 @@ import {
   removeJob, updateJob,
 } from './job-store.js';
 import { clearBilibiliRefererRules, installBilibiliRefererRules } from './providers.js';
+import { configureLogger, initLoggerFromStorage, logError, logInfo, logWarn, logSafeUrl as safeLogUrl } from '../shared/logger.js';
 
-const ready = initJobStore().then(async () => { await reconcileJobsOnStartup(); });
+const ready = initJobStore().then(async () => { await initLoggerFromStorage(); await reconcileJobsOnStartup(); });
 let inspectingCount = 0;
 let offscreenCloseTimer = null;
 let jobsBroadcastTimer = null;
@@ -33,6 +36,7 @@ const tabChangeTimers = new Map();
 const syncingDownloads = new Set();
 const pendingDownloadSyncs = new Set();
 const adoptingEngineOutput = new Set();
+const metubePollers = new Map();
 
 function delay(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 function emitJobsSoon() {
@@ -127,6 +131,7 @@ async function getSettings() {
 async function saveSettings(input) {
   const settings = normalizeSettings(input);
   await chrome.storage.local.set({ [STORAGE_KEYS.settings]: settings });
+  configureLogger({ level: settings.logLevel });
   return settings;
 }
 
@@ -155,7 +160,7 @@ async function getStateForTab(tabId) {
     favIconUrl: /^https?:/i.test(tab.favIconUrl || '') ? tab.favIconUrl : null,
   };
   if (!normalizeHttpUrl(tab.url)) return { ok: true, supported: false, page, candidates: [], settings };
-  const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' }, { resolveProvider: true });
+  const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' }, { resolveProvider: true, allowRemote: settings.meetubeEnabled === true });
   const opaqueCount = await getOpaqueCount(tabId);
   return { ok: true, supported: true, page, candidates, opaqueCount, notice: getProviderNotice(tabId, tab.url), settings };
 }
@@ -170,12 +175,18 @@ async function inspectMedia(tabId, url, { retryFailure = false } = {}) {
   const safeUrl = normalizeHttpUrl(url);
   if (!safeUrl) return { ok: false, error: { code: 'INVALID_URL', message: '视频链接无效。' } };
   const tab = await chrome.tabs.get(tabId);
-  const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' }, { resolveProvider: true });
+  const settings = await getSettings();
+  const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' }, { resolveProvider: true, allowRemote: settings.meetubeEnabled === true });
   const candidate = candidates.find((item) => item.url === safeUrl);
   if (!candidate) return { ok: false, error: { code: 'NOT_FOUND', message: '此视频已不在当前页面。' } };
+  if (candidate.backend === 'meetube') {
+    const result = { ok: true, kind: candidate.kind, variants: meetubeVariants(), duration: candidate.duration ?? null, backend: 'meetube' };
+    await setInspectResult(tabId, safeUrl, result);
+    return result;
+  }
   if (candidate.kind === MEDIA_KIND.DIRECT) return { ok: false, error: { code: 'NOT_STREAM', message: '直链视频无需分析画质。' } };
   const cached = await getInspectResult(tabId, safeUrl);
-  if (cached?.ok) return { ok: true, cached: true, variants: cached.variants || [], duration: cached.duration ?? null };
+  if (cached?.ok && cached.backend !== 'meetube') return { ok: true, cached: true, variants: cached.variants || [], duration: cached.duration ?? null };
   if (cached && !cached.ok && !retryFailure && Date.now() - (cached.at || 0) < 12_000) return { ok: false, error: cached.error || { code: 'INSPECT_FAILED', message: '无法读取画质。' } };
   keepEngineAlive(); inspectingCount += 1;
   let result;
@@ -240,7 +251,9 @@ function qualityShort(variant, preference = 'best') {
 function createJobFromParams(params) {
   const settings = params.settings;
   const preference = params.preference || settings.preferredQuality || 'best';
-  const safeTitle = sanitizeFilename(params.title || 'video', 'video', 140);
+  const timestamp = Date.now();
+  const resolvedTitle = resolveVideoTitle({ title: params.title || '', pageUrl: params.pageUrl || params.url, now: new Date(timestamp) });
+  const safeTitle = sanitizeFilename(resolvedTitle || 'video', 'video', 140);
   const ext = params.ext || chooseExtension({ kind: params.kind, url: params.url, mimeType: params.mimeType, fileName: params.fileName });
   const domain = hostnameOf(params.pageUrl || params.url);
   const q = params.qualityShort || (preference === 'smallest' ? 'small' : 'best');
@@ -249,14 +262,14 @@ function createJobFromParams(params) {
   // Provider media locators are short-lived and are re-resolved for every
   // start/retry. Persist only the canonical page identity in the job record.
   const sourceUrl = params.provider && pageUrl ? pageUrl : params.url;
-  const timestamp = Date.now();
+  const backend = params.backend === 'meetube' ? 'meetube' : null;
   return {
     id: newJobId(), createdAt: timestamp, updatedAt: timestamp, title: safeTitle, kind: params.kind,
     status: 'queued', progress: 0, bytesReceived: 0, totalBytes: Number(params.size) || 0, filename, savedPath: null,
     ext, mimeType: params.kind === MEDIA_KIND.DIRECT ? (params.mimeType || null) : 'video/mp4',
     source: {
       url: sourceUrl, variantId: params.variantId || null, variantLabel: params.variantLabel || null,
-      pageUrl, provider: params.provider || null,
+      pageUrl, provider: params.provider || null, backend,
     },
     siteHost: domain, tabId: Number.isInteger(params.tabId) ? params.tabId : null,
     preference, askWhereToSave: settings.askWhereToSave === true, template: settings.filenameTemplate, folder: settings.downloadFolder, downloadId: null, blobUrl: null,
@@ -267,6 +280,7 @@ function createJobFromParams(params) {
 
 async function enqueueJob(params) {
   const job = createJobFromParams(params);
+  logInfo('job', 'created', { id: job.id, kind: job.kind, provider: job.source.provider, backend: job.source.backend, variant: job.source.variantLabel, title: job.title });
   clearToolbarNotice(false);
   addJob(job); emitJobsSoon(); await flushJobStore();
   try {
@@ -274,6 +288,7 @@ async function enqueueJob(params) {
     // the offscreen engine has accepted the job), so the response describes the
     // real initial state instead of an orphaned "queued" snapshot.
     if (job.kind === MEDIA_KIND.DIRECT) await startDirectJob(job);
+    else if (job.source?.backend === 'meetube') await startMeTubeJob(job);
     else await startStreamJob(job);
   } catch (error) {
     await failJob(job.id, normalizeDownloadException(error));
@@ -297,10 +312,10 @@ async function startDownloadFromCandidate(tabId, url, variantId) {
   const safeUrl = normalizeHttpUrl(url);
   if (!safeUrl) return { ok: false, error: { code: 'INVALID_URL', message: '视频链接无效。' } };
   const tab = await chrome.tabs.get(tabId);
-  const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' }, { resolveProvider: true });
+  const settings = await getSettings();
+  const candidates = await getMergedCandidates(tabId, { url: tab.url, title: tab.title || '' }, { resolveProvider: true, allowRemote: settings.meetubeEnabled === true });
   const candidate = candidates.find((item) => item.url === safeUrl);
   if (!candidate) return { ok: false, error: { code: 'NOT_FOUND', message: '此视频已不在当前页面，可能页面已刷新。' } };
-  const settings = await getSettings();
   let variant = null;
   if (variantId) {
     if (candidate.kind === MEDIA_KIND.DIRECT) return { ok: false, error: { code: 'NOT_STREAM', message: '直链视频没有可选画质。' } };
@@ -315,7 +330,7 @@ async function startDownloadFromCandidate(tabId, url, variantId) {
   const job = await enqueueJob({
     tabId, kind: candidate.kind, url: candidate.url, title: candidate.title || tab.title || '视频',
     pageUrl: candidate.pageUrl || tab.url, mimeType: candidate.mimeType, fileName: candidate.fileName, size: candidate.size,
-    provider: candidate.provider || null,
+    provider: candidate.provider || null, backend: candidate.backend || null,
     variantId: variant?.id || null, variantLabel: variant ? makeVariantLabel(variant) : null,
     qualityShort: variant ? qualityShort(variant, settings.preferredQuality) : undefined,
     preference: settings.preferredQuality, settings,
@@ -355,16 +370,20 @@ function chromeCancelDownload(id) {
   });
 }
 
-function chromeDownloadsAction(method, id) {
-  return new Promise((resolve, reject) => {
-    try { chrome.downloads[method](id, () => { const error = chrome.runtime.lastError; if (error) reject(new Error(error.message)); else resolve(); }); } catch (error) { reject(error); }
-  });
+async function chromeDownloadsAction(method, id) {
+  // chrome.downloads.show(downloadId) takes NO callback. Passing one fails
+  // Chrome's signature binding with "No matching signature". chrome.downloads.open
+  // is promise-based in MV3; never attach a legacy callback to either call.
+  if (method === 'show') { chrome.downloads.show(id); return; }
+  if (method === 'open') { await chrome.downloads.open(id); return; }
+  throw new Error(`不支持的下载动作：${method}`);
 }
 
 async function startDirectJob(job) {
   const current = getJob(job.id);
   if (!current || TERMINAL_STATUSES.includes(current.status)) return;
   updateJob(job.id, { status: 'downloading', progress: 0, error: null });
+  logInfo('job', 'direct download start', { id: job.id, filename: job.filename });
   emitJobsSoon();
   const downloadId = await chromeDownload({ url: job.source.url, filename: job.filename, saveAs: job.askWhereToSave === true, conflictAction: 'uniquify' });
   const latest = getJob(job.id);
@@ -377,9 +396,117 @@ async function startDirectJob(job) {
   await syncDownloadItem(getJob(job.id));
 }
 
+function clearMeTubePoller(jobId) {
+  const timer = metubePollers.get(jobId);
+  if (timer) { clearTimeout(timer); metubePollers.delete(jobId); }
+}
+
+function scheduleMeTubePoll(jobId, baseUrl, afterTimestamp, attempt = 0) {
+  clearMeTubePoller(jobId);
+  const timer = setTimeout(() => {
+    metubePollers.delete(jobId);
+    pollMeTubeJob(jobId, baseUrl, afterTimestamp, attempt).catch(async (error) => {
+      await failJob(jobId, { code: error?.code || 'MEETUBE_POLL_FAILED', message: meetubeErrorMessage(error, baseUrl) });
+    });
+  }, attempt === 0 ? 80 : 700);
+  metubePollers.set(jobId, timer);
+}
+
+async function completeMeTubeJob(jobId, item) {
+  const job = getJob(jobId); if (!job || TERMINAL_STATUSES.includes(job.status)) return;
+  clearMeTubePoller(jobId);
+  if (String(item?.status || '').toLowerCase() === 'error' || item?.error) {
+    logError('meetube', 'download failed', { jobId, error: String(item.error || item.msg || 'unknown').slice(0, 220) });
+    await failJob(jobId, { code: 'MEETUBE_DOWNLOAD_FAILED', message: String(item.error || item.msg || 'MeTube 下载失败').slice(0, 220) });
+    return;
+  }
+  const size = Number(item.size) || Number(item.bytes) || Number(job.totalBytes) || 0;
+  updateJob(jobId, {
+    status: 'completed', progress: 1, bytesReceived: size, totalBytes: size,
+    savedPath: String(item.filename || job.savedPath || job.filename || '').slice(0, 500),
+    completedAt: Date.now(), error: null, cancelRequested: false, engineAccepted: false,
+    source: { ...job.source, backend: 'meetube', meetubeKey: String(item.url || job.source.meetubeKey || job.source.url) },
+  });
+  logInfo('meetube', 'download completed', { jobId, size, filename: item.filename || job.savedPath, elapsedMs: Date.now() - Number(job.createdAt || Date.now()) });
+  await flushJobStore().catch(() => {});
+  setToolbarNotice('completed', getJob(jobId) || job); emitJobsNow();
+}
+
+async function pollMeTubeJob(jobId, baseUrl, afterTimestamp, attempt = 0) {
+  const job = getJob(jobId); if (!job || TERMINAL_STATUSES.includes(job.status) || job.cancelRequested) return;
+  try {
+    const history = await meetubeHistory(baseUrl);
+    const found = findMeTubeItem(history, job.source.url, Number(afterTimestamp) || 0);
+    if (!found) {
+      if (attempt >= 14) { await failJob(jobId, { code: 'MEETUBE_NOT_FOUND', message: 'MeTube 已接受请求，但队列中找不到该任务，请打开 MeTube 查看。' }); return; }
+      scheduleMeTubePoll(jobId, baseUrl, afterTimestamp, attempt + 1); return;
+    }
+    if (found.phase === 'done') { await completeMeTubeJob(jobId, found.item); return; }
+    const item = found.item;
+    const mapped = meetubeProgress(item);
+    if (mapped.status === 'failed') {
+      clearMeTubePoller(jobId);
+      await failJob(jobId, { code: 'MEETUBE_DOWNLOAD_FAILED', message: String(item.error || item.msg || 'MeTube 下载失败').slice(0, 220) }); return;
+    }
+    const total = Number(item.size) || 0;
+    const percent = Math.max(0, Math.min(100, Number(item.percent) || 0));
+    updateJob(jobId, {
+      status: mapped.status, progress: mapped.progress ?? job.progress, totalBytes: total || job.totalBytes || 0,
+      bytesReceived: total > 0 ? Math.round(total * percent / 100) : (job.bytesReceived || 0), error: null,
+      source: { ...job.source, backend: 'meetube', meetubeKey: String(item.url || job.source.meetubeKey || job.source.url) },
+    });
+    emitJobsSoon();
+    scheduleMeTubePoll(jobId, baseUrl, afterTimestamp, 0);
+  } catch (error) {
+    if (attempt === 0) logWarn('meetube', 'history poll failed; retrying', { jobId, code: error?.code || 'POLL_FAILED', error: String(error?.message || error).slice(0, 160) });
+    if (attempt < 4) { scheduleMeTubePoll(jobId, baseUrl, afterTimestamp, attempt + 1); return; }
+    await failJob(jobId, { code: error?.code || 'MEETUBE_POLL_FAILED', message: meetubeErrorMessage(error, baseUrl) });
+  }
+}
+
+async function syncChromeYouTubeCookies(baseUrl) {
+  if (!globalThis.chrome?.cookies?.getAll) throw Object.assign(new Error('扩展未获得 cookies 权限，请重新加载扩展'), { code: 'COOKIE_PERMISSION_MISSING' });
+  const cookies = await chrome.cookies.getAll({ domain: 'youtube.com' });
+  if (!cookies.length) throw Object.assign(new Error('Chrome 中没有找到 youtube.com 的 Cookie。请先登录 YouTube 并完成页面验证后再试。'), { code: 'NO_YOUTUBE_COOKIES' });
+  const text = buildNetscapeCookieText(cookies);
+  await meetubeUploadCookies(baseUrl, text);
+  return { ok: true, count: cookies.length, bytes: text.length };
+}
+
+async function startMeTubeJob(job) {
+  const current = getJob(job.id); if (!current || TERMINAL_STATUSES.includes(current.status)) return;
+  const settings = await getSettings();
+  const baseUrl = settings.meetubeUrl;
+  updateJob(job.id, { status: 'preparing', progress: 0.01, error: null, engineAccepted: false }); emitJobsSoon();
+  try {
+    const before = await meetubeHistory(baseUrl);
+    const afterTimestamp = Math.max(0, ...(before.done || []).filter((item) => String(item?.url || '') === current.source.url).map((item) => Number(item.timestamp) || 0));
+    updateJob(job.id, { source: { ...current.source, backend: 'meetube', meetubeSince: afterTimestamp } });
+    // Chrome rotates YouTube cookies frequently and a recreated MeTube
+    // container starts without cookies. Refresh the local MeTube cookie jar
+    // before every job/retry when Chrome has a YouTube session.
+    try { await syncChromeYouTubeCookies(baseUrl); } catch (error) {
+      // Public videos may still download without cookies.
+      logWarn('meetube', 'automatic cookie sync skipped', { jobId: job.id, code: error?.code || 'COOKIE_SYNC_FAILED', error: String(error?.message || error).slice(0, 160) });
+    }
+    const payload = buildMeTubeAddPayload(current.source.url, { variantId: current.source.variantId || '', height: 0, preference: current.preference || 'best' });
+    logInfo('meetube', 'submitting job', { jobId: job.id, quality: payload.quality, format: payload.format, url: current.source.url });
+    const response = await meetubeAdd(baseUrl, payload);
+    if (response.status !== 'ok') {
+      await failJob(job.id, { code: 'MEETUBE_ADD_FAILED', message: String(response.msg || 'MeTube 拒绝了下载请求').slice(0, 220) }); return;
+    }
+    logInfo('meetube', 'job accepted', { jobId: job.id, quality: payload.quality });
+    scheduleMeTubePoll(job.id, baseUrl, afterTimestamp, 0);
+  } catch (error) {
+    logError('meetube', 'start failed', { jobId: job.id, code: error?.code || 'MEETUBE_START_FAILED', error: String(error?.message || error).slice(0, 180) });
+    await failJob(job.id, { code: error?.code || 'MEETUBE_START_FAILED', message: meetubeErrorMessage(error, baseUrl) });
+  }
+}
+
 async function startStreamJob(job) {
   if (!getJob(job.id)) return;
   keepEngineAlive();
+  logInfo('job', 'stream job start', { id: job.id, kind: job.kind, provider: job.source.provider, variantId: job.source.variantId, variantLabel: job.source.variantLabel, url: safeLogUrl(job.source.url) });
   updateJob(job.id, { status: 'preparing', progress: 0.01, error: null }); emitJobsSoon();
   try {
     let plan = null;
@@ -432,11 +559,15 @@ async function startStreamJob(job) {
       await installBilibiliRefererRules(plan);
     }
     await engineStart(engineJob);
+    logInfo('job', 'engine accepted', { id: job.id, kind: job.kind });
     const current = getJob(job.id);
     if (!current || TERMINAL_STATUSES.includes(current.status)) { await engineCancel(job.id); return; }
     updateJob(job.id, { engineAccepted: true });
     if (current.cancelRequested) await engineCancel(job.id);
-  } catch (error) { await failJob(job.id, normalizeDownloadException(error)); }
+  } catch (error) {
+    logError('job', 'stream start failed', { id: job.id, error: String(error?.message || error).slice(0, 180), code: error?.code || 'STREAM_START_FAILED' });
+    await failJob(job.id, normalizeDownloadException(error));
+  }
   await flushJobStore().catch(() => {});
 }
 
@@ -466,10 +597,12 @@ function normalizeDownloadException(error) {
 
 async function failJob(jobId, error) {
   const job = getJob(jobId); if (!job || TERMINAL_STATUSES.includes(job.status)) return;
+  clearMeTubePoller(jobId);
   const normalized = {
     code: String(error?.code || 'FAILED').slice(0, 64),
     message: String(error?.message || '下载失败').slice(0, 260),
   };
+  logError('job', 'failed', { id: jobId, title: job.title, kind: job.kind, provider: job.source?.provider, backend: job.source?.backend, code: normalized.code, error: normalized.message });
   updateJob(jobId, { status: 'failed', error: normalized, cancelRequested: false });
   if (job.blobUrl) { await engineRelease(jobId); updateJob(jobId, { blobUrl: null }); }
   await flushJobStore().catch(() => {}); setToolbarNotice('failed', getJob(jobId) || job); emitJobsNow(); scheduleEngineClose(1600);
@@ -478,6 +611,8 @@ async function failJob(jobId, error) {
 
 async function markJobCanceled(jobId) {
   const job = getJob(jobId); if (!job || TERMINAL_STATUSES.includes(job.status)) return;
+  clearMeTubePoller(jobId);
+  logInfo('job', 'canceled', { id: jobId, title: job.title, kind: job.kind });
   updateJob(jobId, { status: 'canceled', error: null, cancelRequested: false, engineAccepted: false });
   if (job.blobUrl) { await engineRelease(jobId); updateJob(jobId, { blobUrl: null }); }
   clearToolbarNotice(false); await flushJobStore().catch(() => {}); emitJobsNow(); scheduleEngineClose(1600);
@@ -549,6 +684,7 @@ async function handleEngineProgress(message) {
   const job = getJob(message.jobId); if (!job || TERMINAL_STATUSES.includes(job.status)) return;
   const stage = message.stage === 'downloading' ? 'downloading' : message.stage === 'preparing' ? 'preparing' : 'processing';
   const progress = Number.isFinite(Number(message.progress)) ? Math.max(0, Math.min(0.98, Number(message.progress))) : job.progress;
+  if (job.status !== stage) logInfo('job', 'stage changed', { id: job.id, from: job.status, to: stage, progress: Math.round(progress * 1000) / 10, kind: job.kind });
   updateJob(job.id, { status: stage, progress, error: null });
   emitJobsSoon();
 }
@@ -564,6 +700,7 @@ async function handleEngineCompleted(message) {
   const safeBlobUrl = typeof message.blobUrl === 'string' && message.blobUrl.startsWith('blob:chrome-extension://') ? message.blobUrl : null;
   if (!safeBlobUrl) { await failJob(job.id, { code: 'ENGINE_BAD_OUTPUT', message: '本地合并未返回可保存的文件。' }); return; }
   adoptingEngineOutput.add(job.id);
+  logInfo('job', 'engine blob ready; handing to Chrome', { id: job.id, kind: job.kind, bytes: Number(message.byteLength) || 0, mimeType: message.mimeType || job.mimeType, quality: message.quality || null, elapsedMs: Date.now() - Number(job.createdAt || Date.now()) });
   updateJob(job.id, { blobUrl: safeBlobUrl, status: 'saving', progress: 0.98, totalBytes: Number(message.byteLength) || Number(job.totalBytes) || 0, mimeType: message.mimeType || job.mimeType || 'video/mp4', engineAccepted: false });
   // Auto-selected stream jobs only learn their actual height here. Rewrite {quality} in the filename now, before Chrome sees it.
   const quality = message.quality && typeof message.quality === 'object' ? message.quality : null;
@@ -587,6 +724,7 @@ async function handleEngineCompleted(message) {
     if (current.cancelRequested) { try { await chromeCancelDownload(downloadId); } catch { /* sync below reflects terminal state */ } await delay(70); }
     await syncDownloadItem(getJob(job.id));
   } catch (error) {
+    logError('job', 'handoff to Chrome failed', { id: job.id, code: error?.code || 'DOWNLOAD_START_FAILED', error: String(error?.message || error).slice(0, 180) });
     await engineRelease(job.id);
     await failJob(job.id, normalizeDownloadException(error));
   } finally { adoptingEngineOutput.delete(job.id); }
@@ -596,13 +734,25 @@ async function handleEngineEvent(message) {
   await ready;
   if (message.type === 'engine.progress') return handleEngineProgress(message);
   if (message.type === 'engine.completed') return handleEngineCompleted(message);
-  if (message.type === 'engine.failed') { if (message.debug) console.error('[VDH background] engine failure detail:', message.debug); return failJob(message.jobId, message.error || { code: 'ENGINE_ERROR', message: '本地处理失败。' }); }
+  if (message.type === 'engine.failed') { if (message.debug) console.error('[VDH background] engine failure detail:', message.debug); logError('engine', 'engine job failed', { jobId: message.jobId, code: message.error?.code || 'ENGINE_ERROR', error: message.error?.message || '本地处理失败' }); return failJob(message.jobId, message.error || { code: 'ENGINE_ERROR', message: '本地处理失败。' }); }
   if (message.type === 'engine.canceled') return markJobCanceled(message.jobId);
 }
 
 async function cancelDownloadJob(jobId) {
   const job = getJob(jobId); if (!job) return { ok: false, error: { code: 'NOT_FOUND', message: '下载任务不存在。' } };
   if (TERMINAL_STATUSES.includes(job.status)) return { ok: true, job: publicJob(job) };
+  if (job.source?.backend === 'meetube') {
+    clearMeTubePoller(job.id);
+    const settings = await getSettings();
+    try {
+      await meetubeDelete(settings.meetubeUrl, 'queue', [String(job.source.meetubeKey || job.source.url)]);
+    } catch (error) {
+      scheduleMeTubePoll(job.id, settings.meetubeUrl, Number(job.source.meetubeSince) || 0, 0);
+      return { ok: false, error: { code: 'CANCEL_FAILED', message: meetubeErrorMessage(error, settings.meetubeUrl) } };
+    }
+    await markJobCanceled(job.id);
+    return { ok: true, job: publicJob(getJob(jobId)) };
+  }
   if (job.downloadId) {
     // Stream jobs are also backed by a Chrome download once their output Blob
     // has been handed over (status `saving`). Cancel Chrome's write regardless
@@ -631,7 +781,7 @@ async function retryDownloadJob(jobId) {
   const q = match ? `${match[1]}p` : old.preference === 'smallest' ? 'small' : 'best';
   const job = await enqueueJob({
     tabId: old.tabId, kind: old.kind, url: old.source.url, title: old.title, pageUrl: old.source.pageUrl,
-    provider: old.source.provider || null,
+    provider: old.source.provider || null, backend: old.source.backend || null,
     mimeType: old.mimeType, ext: old.ext, variantId: old.source.variantId, variantLabel: old.source.variantLabel,
     qualityShort: q, preference: old.preference, settings,
   });
@@ -691,7 +841,8 @@ async function resolveQuickCandidate(tab, media) {
   if (!tab?.id || !normalizeHttpUrl(tab.url)) return { error: { code: 'NOT_SUPPORTED', message: '此页面无法检测视频。' } };
   const contextId = typeof media?.contextId === 'string' ? media.contextId.slice(0, 80) : '';
   const urls = Array.isArray(media?.urls) ? media.urls.map(normalizeHttpUrl).filter(Boolean) : [];
-  const candidates = await getMergedCandidates(tab.id, { url: tab.url, title: tab.title || '' }, { resolveProvider: true });
+  const settings = await getSettings();
+  const candidates = await getMergedCandidates(tab.id, { url: tab.url, title: tab.title || '' }, { resolveProvider: true, allowRemote: settings.meetubeEnabled === true });
   let chosen = null;
   // Blob/MSE videos have no URL in the DOM. The content script sends the id of
   // the exact element the user clicked; resolve only its attributed stream.
@@ -761,7 +912,7 @@ async function handleQuickDownload(tab, frameId, media) {
   const job = await enqueueJob({
     tabId: tab.id, kind: chosen.kind, url: chosen.url, title: chosen.title || tab.title || media?.title || '视频',
     pageUrl: chosen.pageUrl || tab.url, mimeType: chosen.mimeType, fileName: chosen.fileName, size: chosen.size,
-    provider: chosen.provider || null,
+    provider: chosen.provider || null, backend: chosen.backend || null,
     variantId: variant?.id || null, variantLabel: variant ? makeVariantLabel(variant) : null,
     qualityShort: variant ? qualityShort(variant, settings.preferredQuality) : undefined,
     // An untouched overlay placeholder follows the configured popup preference;
@@ -785,8 +936,13 @@ async function reconcileJobsOnStartup() {
       if (typeof item === 'object') readyBlobs.set(id, item);
     }
   }
+  const settings = await getSettings();
   for (const job of [...getJobsInternal()]) {
     if (TERMINAL_STATUSES.includes(job.status)) continue;
+    if (job.source?.backend === 'meetube') {
+      scheduleMeTubePoll(job.id, settings.meetubeUrl, Number(job.source.meetubeSince) || 0, 0);
+      continue;
+    }
     if (job.downloadId) {
       await syncDownloadItem(job);
       continue;
@@ -843,6 +999,26 @@ async function handleMessage(message, sender) {
   }
   if (type === 'settings.get') return { ok: true, settings: await getSettings() };
   if (type === 'settings.set') return { ok: true, settings: await saveSettings(message.settings || message.value || {}) };
+  if (type === 'meetube.test') {
+    try {
+      const version = await meetubeVersion(message.url);
+      let hasCookies = false;
+      try { hasCookies = (await meetubeCookieStatus(message.url)).hasCookies; } catch { /* older MeTube builds may omit cookie-status */ }
+      return { ok: true, version, hasCookies };
+    } catch (error) {
+      return { ok: false, error: { code: error?.code || 'MEETUBE_TEST_FAILED', message: meetubeErrorMessage(error, message.url) } };
+    }
+  }
+  if (type === 'meetube.syncCookies') {
+    let baseUrl = '';
+    try {
+      const settings = await getSettings();
+      baseUrl = String(message.url || settings.meetubeUrl || '');
+      return await syncChromeYouTubeCookies(baseUrl);
+    } catch (error) {
+      return { ok: false, error: { code: error?.code || 'COOKIE_SYNC_FAILED', message: meetubeErrorMessage(error, baseUrl) } };
+    }
+  }
   if (type === 'jobs.clearFinished') { const removed = clearFinishedJobs(); await flushJobStore().catch(() => {}); emitJobsNow(); return { ok: true, removed, jobs: listPublicJobs() }; }
   if (type === 'jobs.remove') {
     const job = getJob(message.jobId); if (!job) return { ok: false, error: { code: 'NOT_FOUND', message: '下载任务不存在。' } };
@@ -853,8 +1029,15 @@ async function handleMessage(message, sender) {
   if (type === 'jobs.retry') return retryDownloadJob(message.jobId);
   if (type === 'jobs.show' || type === 'jobs.open') {
     const job = getJob(message.jobId); if (!job?.downloadId) return { ok: false, error: { code: 'NOT_AVAILABLE', message: '文件尚未保存完成。' } };
-    try { await chromeDownloadsAction(type === 'jobs.open' ? 'open' : 'show', job.downloadId); return { ok: true }; }
-    catch (error) { return { ok: false, error: { code: 'OPEN_FAILED', message: `无法打开文件：${String(error?.message || error).slice(0, 100)}` } }; }
+    const action = type === 'jobs.open' ? 'open' : 'show';
+    try {
+      await chromeDownloadsAction(action, job.downloadId);
+      logInfo('job', 'download action ok', { jobId: job.id, action, downloadId: job.downloadId });
+      return { ok: true };
+    } catch (error) {
+      logError('job', 'download action failed', { jobId: job.id, action, downloadId: job.downloadId, error: String(error?.message || error).slice(0, 160) });
+      return { ok: false, error: { code: 'OPEN_FAILED', message: `${action === 'open' ? '无法打开文件' : '无法定位文件'}：${String(error?.message || error).slice(0, 100)}` } };
+    }
   }
   if (type === 'page.rescan') {
     const tab = await resolveTargetTab(message, sender); if (!tab?.id) return { ok: false, error: { code: 'NO_TAB', message: '找不到当前标签页。' } };
@@ -885,6 +1068,8 @@ const AUTHORIZED_MESSAGE_TYPES = new Set([
   'content.mediaSnapshot', 'content.quickDownload', 'content.quickVariants', 'content.canQuickSave',
   'jobs.list', 'jobs.clearFinished', 'jobs.remove', 'jobs.cancel', 'jobs.retry', 'jobs.show', 'jobs.open',
   'settings.get', 'settings.set', 'page.rescan', 'page.getState', 'candidate.dismiss', 'media.inspect', 'download.start',
+  'meetube.test',
+  'meetube.syncCookies',
 ]);
 
 function forbiddenSender() {
