@@ -1,12 +1,15 @@
 import { DEFAULT_SETTINGS } from '../shared/constants.js';
 import { normalizeSettings } from '../shared/settings.js';
 import { buildDownloadPath } from '../shared/naming.js';
+import { normalizeMeTubeUrl } from '../shared/meetube.js';
 
 const $ = (id) => document.getElementById(id);
 const form = $('settings-form');
 const fields = {
   downloadFolder: $('downloadFolder'), filenameTemplate: $('filenameTemplate'),
   showOverlay: $('showOverlay'), askWhereToSave: $('askWhereToSave'), maxStreamMegabytes: $('maxStreamMegabytes'),
+  meetubeEnabled: $('meetubeEnabled'), meetubeUrl: $('meetubeUrl'), meetubeTest: $('meetube-test'), meetubeSyncCookies: $('meetube-sync-cookies'), meetubeStatus: $('meetube-status'),
+  logLevel: $('logLevel'), logsRefresh: $('logs-refresh'), logsCopy: $('logs-copy'), logsClear: $('logs-clear'), logsStatus: $('logs-status'), logsView: $('logs-view'),
 };
 const preview = $('filename-preview'), saveButton = $('save-btn'), resetButton = $('reset-btn'), saveStatus = $('save-status');
 const clearHistoryButton = $('clear-history'), dataStatus = $('data-status');
@@ -40,6 +43,8 @@ function readForm() {
     showOverlay: fields.showOverlay.checked, askWhereToSave: fields.askWhereToSave.checked,
     preferredQuality: selected ? selected.value : defaults.preferredQuality,
     maxStreamMegabytes: Number(fields.maxStreamMegabytes.value),
+    meetubeEnabled: fields.meetubeEnabled.checked, meetubeUrl: fields.meetubeUrl.value,
+    logLevel: fields.logLevel.value,
   });
 }
 
@@ -48,6 +53,8 @@ function fillForm(raw) {
   fields.downloadFolder.value = settings.downloadFolder; fields.filenameTemplate.value = settings.filenameTemplate;
   fields.showOverlay.checked = settings.showOverlay; fields.askWhereToSave.checked = settings.askWhereToSave;
   fields.maxStreamMegabytes.value = String(settings.maxStreamMegabytes);
+  fields.meetubeEnabled.checked = settings.meetubeEnabled; fields.meetubeUrl.value = settings.meetubeUrl;
+  fields.logLevel.value = settings.logLevel;
   const radio = form.querySelector(`input[name="preferredQuality"][value="${settings.preferredQuality}"]`);
   if (radio) radio.checked = true;
   updatePreview();
@@ -63,6 +70,10 @@ function updatePreview() {
 }
 
 function setSaveStatus(text, type = '') { saveStatus.textContent = text; saveStatus.dataset.type = type; }
+function setMeTubeStatus(text, type = '') {
+  fields.meetubeStatus.textContent = text; fields.meetubeStatus.dataset.type = type;
+  fields.meetubeStatus.style.color = type === 'error' ? '#b91c1c' : type === 'success' ? '#15803d' : '';
+}
 
 function insertToken(token) {
   const input = fields.filenameTemplate; const start = input.selectionStart ?? input.value.length; const end = input.selectionEnd ?? start;
@@ -72,6 +83,7 @@ function insertToken(token) {
 async function save(event) {
   event.preventDefault();
   if (!fields.filenameTemplate.value.trim()) { setSaveStatus('文件名模板不能为空，可填写 {title}。', 'error'); fields.filenameTemplate.focus(); return; }
+  if (!normalizeMeTubeUrl(fields.meetubeUrl.value)) { setSaveStatus('MeTube 地址无效，请填写 http://127.0.0.1:8081 这样的地址。', 'error'); fields.meetubeUrl.focus(); return; }
   saveButton.disabled = true; setSaveStatus('正在保存…');
   try {
     const response = await send({ type: 'settings.set', settings: readForm() });
@@ -97,6 +109,21 @@ async function clearHistory() {
   finally { clearHistoryButton.disabled = false; }
 }
 
+let lastLogFingerprint = '';
+async function refreshLogs() {
+  try {
+    const stored = await chrome.storage.session.get('vdh.logs.v1');
+    const entries = Array.isArray(stored?.['vdh.logs.v1']) ? stored['vdh.logs.v1'] : [];
+    const text = entries.length ? entries.map((entry) => {
+      const time = String(entry.at || '').replace('T', ' ').slice(0, 23);
+      const payload = entry.data === undefined ? '' : ` ${JSON.stringify(entry.data)}`;
+      return `${time} ${String(entry.level || 'info').toUpperCase().padEnd(5)} [${entry.scope || 'app'}] ${entry.message || ''}${payload}`;
+    }).join('\n') : '暂无日志';
+    if (text !== lastLogFingerprint) { lastLogFingerprint = text; fields.logsView.textContent = text; fields.logsView.scrollTop = fields.logsView.scrollHeight; }
+    fields.logsStatus.textContent = `共 ${entries.length} 条日志`;
+  } catch { fields.logsStatus.textContent = '无法读取日志'; }
+}
+
 async function init() {
   try { const response = await send({ type: 'settings.get' }); if (response?.ok) fillForm(response.settings); else fillForm(defaults); }
   catch { fillForm(defaults); setSaveStatus('无法读取已保存的设置，当前显示默认值。', 'error'); }
@@ -105,9 +132,41 @@ async function init() {
 
 form.addEventListener('submit', save);
 resetButton.addEventListener('click', resetForm);
+fields.logsRefresh.addEventListener('click', refreshLogs);
+fields.logsCopy.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(fields.logsView.textContent || ''); fields.logsStatus.textContent = '已复制日志到剪贴板'; }
+  catch { fields.logsStatus.textContent = '复制失败，请手动选择日志文本'; }
+});
+fields.logsClear.addEventListener('click', async () => {
+  await chrome.storage.session.set({ 'vdh.logs.v1': [] }); lastLogFingerprint = ''; await refreshLogs(); fields.logsStatus.textContent = '日志已清空';
+});
+fields.meetubeTest.addEventListener('click', async () => {
+  const url = normalizeMeTubeUrl(fields.meetubeUrl.value);
+  if (!url) { setMeTubeStatus('地址无效', 'error'); return; }
+  fields.meetubeTest.disabled = true; setMeTubeStatus('正在连接…');
+  try {
+    const response = await send({ type: 'meetube.test', url });
+    if (!response?.ok) throw new Error(response?.error?.message || '连接失败');
+    const v = response.version || {};
+    setMeTubeStatus(`已连接${v.version ? ` · MeTube ${v.version}` : ''}${v.ytdlp ? ` · yt-dlp ${v.ytdlp}` : ''}${response.hasCookies ? ' · YouTube Cookie 已配置' : ' · 尚未同步 YouTube Cookie'}`, 'success');
+  } catch (error) { setMeTubeStatus(String(error?.message || '连接失败'), 'error'); }
+  finally { fields.meetubeTest.disabled = false; }
+});
+fields.meetubeSyncCookies.addEventListener('click', async () => {
+  const url = normalizeMeTubeUrl(fields.meetubeUrl.value);
+  if (!url) { setMeTubeStatus('MeTube 地址无效', 'error'); return; }
+  fields.meetubeSyncCookies.disabled = true; setMeTubeStatus('正在读取 Chrome 的 YouTube Cookie 并上传到本机 MeTube…');
+  try {
+    const response = await send({ type: 'meetube.syncCookies', url });
+    if (!response?.ok) throw new Error(response?.error?.message || '同步 Cookie 失败');
+    setMeTubeStatus(`已同步 ${response.count} 个 YouTube Cookie（${response.bytes} 字节）到本机 MeTube。现在到扩展下载记录里重试失败任务。`, 'success');
+  } catch (error) { setMeTubeStatus(String(error?.message || '同步 Cookie 失败'), 'error'); }
+  finally { fields.meetubeSyncCookies.disabled = false; }
+});
 clearHistoryButton.addEventListener('click', clearHistory);
 fields.downloadFolder.addEventListener('input', updatePreview);
 fields.filenameTemplate.addEventListener('input', updatePreview);
 form.querySelectorAll('input[type="radio"]').forEach((radio) => radio.addEventListener('change', updatePreview));
 document.querySelectorAll('.token[data-token]').forEach((token) => token.addEventListener('click', () => insertToken(token.dataset.token)));
 init().catch((error) => setSaveStatus(String(error?.message || '页面初始化失败'), 'error'));
+refreshLogs(); setInterval(refreshLogs, 1500);

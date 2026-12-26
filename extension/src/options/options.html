@@ -72,6 +72,37 @@
             <p id="budget-hint" class="hint">HLS/DASH 成片目前需要在本机内存中组装。开始下载前会按清单时长与所选码率估算；超过上限时立即拒绝并提示选择更低画质，不会先下载分片。直链由 Chrome 原生流式保存，不受此上限影响。估算值可能高于实际大小。</p>
           </div>
 
+          <fieldset class="field quality-field">
+            <legend>YouTube 下载后端：本机 MeTube（yt-dlp + ffmpeg）</legend>
+            <div class="switch-row">
+              <div class="switch-copy"><span class="switch-title" id="meetube-label">启用本机 MeTube 下载 YouTube</span><span class="switch-desc">开启后，YouTube 页面由本机 Docker 中的 MeTube 解析并保存（支持多客户端、签名、PO Token、SABR 与 cookies）。文件保存在容器的下载挂载目录；Bilibili 与其他站点继续使用扩展内引擎。</span></div>
+              <label class="switch"><input id="meetubeEnabled" name="meetubeEnabled" type="checkbox" aria-labelledby="meetube-label"><span class="slider" aria-hidden="true"></span></label>
+            </div>
+            <label for="meetubeUrl">MeTube 地址</label>
+            <input id="meetubeUrl" name="meetubeUrl" type="url" maxlength="200" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8081">
+            <div class="form-actions" style="margin-top:8px"><button class="btn btn-secondary" id="meetube-test" type="button">测试 MeTube 连接</button><button class="btn btn-secondary" id="meetube-sync-cookies" type="button">同步 Chrome 的 YouTube Cookie 到 MeTube</button></div>
+            <p id="meetube-status" class="hint" role="status" aria-live="polite"></p>
+            <p class="hint">启动容器：<code>docker run -d --name metube -p 127.0.0.1:8081:8081 -v ~/Downloads/YouTube:/downloads -e CORS_ALLOWED_ORIGINS='*' ghcr.io/alexta69/metube</code>。遇到「确认不是机器人 / 请登录」时，先确保 Chrome 已登录 YouTube，再点上面的「同步 Chrome 的 YouTube Cookie 到 MeTube」，然后在下载记录里重试失败任务。Cookie 只会发送到本机填写的 MeTube 地址。</p>
+          </fieldset>
+
+          <fieldset class="field quality-field">
+            <legend>诊断日志（INFO / WARN / ERROR）</legend>
+            <label for="logLevel">日志级别</label>
+            <select id="logLevel" name="logLevel">
+              <option value="info">INFO · 关键阶段与耗时</option>
+              <option value="warn">WARN · 仅警告与错误</option>
+              <option value="error">ERROR · 仅错误</option>
+            </select>
+            <div class="form-actions" style="margin-top:8px">
+              <button class="btn btn-secondary" id="logs-refresh" type="button">刷新日志</button>
+              <button class="btn btn-secondary" id="logs-copy" type="button">复制日志</button>
+              <button class="btn btn-secondary" id="logs-clear" type="button">清空日志</button>
+            </div>
+            <p id="logs-status" class="hint" role="status" aria-live="polite"></p>
+            <pre id="logs-view" style="max-height:220px;overflow:auto;margin:8px 0 0;padding:10px;border-radius:8px;background:rgba(15,23,42,.06);font:11px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;word-break:break-word">暂无日志</pre>
+            <p class="hint">日志保存在当前浏览器会话内存中（最多 200 条），包含 HLS/DASH 检查、选轨、下载、转换进度里程碑、封装产物大小与耗时；媒体 URL 只记录主机与路径，不记录签名参数。</p>
+          </fieldset>
+
           <div class="form-actions">
             <button class="btn btn-primary" id="save-btn" type="submit">保存设置</button>
             <button class="btn btn-secondary" id="reset-btn" type="button">恢复默认</button>
@@ -104,11 +135,11 @@
         </section>
 
         <section class="card" aria-labelledby="boundary-title">
-          <p class="kicker">诚实边界</p><h2 id="boundary-title">能做什么，不做什么</h2>
+          <p class="kicker">当前支持情况</p><h2 id="boundary-title">已支持与待扩展</h2>
           <ul class="boundary-list">
-            <li><strong class="ok">支持</strong><span>直链 MP4 / WebM / MOV / M4A 等公开文件；常见 HLS 点播（MPEG-TS 或 fMP4，包含标准 AES-128 加密）；单 Period 的点播 DASH（H.264 / AAC 等 MP4 可封装的编码）；Bilibili 公开普通投稿（读取当前会话公开的 DASH 画质并本机合并）；YouTube 在当前页面已给出标准 HLS 或无签名直连地址时也走同一本机合并链路（自用，不对商店上架作承诺）。</span></li>
-            <li><strong class="no">不绕过</strong><span>DRM / Widevine / FairPlay 等版权保护、付费墙、登录或地区限制；不破解 YouTube 等站点的专有签名、不生成假 PO Token、不绕过机器人验证。YouTube 的 SABR-only/仅签名/登录/机器人验证会明确拒绝；Bilibili 番剧、DRM 或接口只返回试看片段时不生成假候选或任务。</span></li>
-            <li><strong class="warn">限制</strong><span>直播流、多 Period DASH、仅以 blob: 且没有可读清单的视频无法保存；Bilibili/YouTube 适配依赖公开接口或页面自带数据，接口、页面或权限变化可能失败；接口只返回试看片段或仅签名/SABR 时会明确拒绝。HLS/DASH 合并需要占用本机内存，超长视频请先用小片段验证。</span></li>
+            <li><strong class="ok">已支持</strong><span>直链 MP4 / WebM / MOV / M4A 等文件；常见 HLS 点播（MPEG-TS 或 fMP4，包含标准 AES-128 加密）；单 Period 的点播 DASH（H.264 / AAC 等 MP4 可封装的编码）；Bilibili 普通投稿（读取当前会话返回的 DASH 画质并本机合并）；YouTube 标准 HLS、无签名自适应与渐进式直连（完整自适应清单优先于 HLS）。</span></li>
+            <li><strong class="warn">待扩展</strong><span>YouTube 仅返回 SABR、专有签名、机器人/登录或年龄验证的页面当前会显示原因；计划通过多客户端 InnerTube、签名/n-sig 求解、PO Token/SABR 以及可选的本机 Docker yt-dlp 后端扩展支持。DRM 与仅 blob 无清单的视频当前没有解密/捕获实现。</span></li>
+            <li><strong class="warn">资源限制</strong><span>直播流、多 Period DASH 当前不支持；Bilibili/YouTube 适配依赖站点接口或页面数据，接口变化可能失败；HLS/DASH 合并需要占用本机内存，超长视频请先用小片段验证。</span></li>
           </ul>
         </section>
 

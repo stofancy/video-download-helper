@@ -1,6 +1,6 @@
 import { MAX_TAB_NETWORK_CANDIDATES, MEDIA_KIND, STORAGE_KEYS } from '../shared/constants.js';
 import { classifyMediaUrl, hostnameOf, isFilteredMediaHost, normalizeHttpUrl } from '../shared/media.js';
-import { extensionFromUrl, parseContentDisposition, sanitizeFilename } from '../shared/naming.js';
+import { extensionFromUrl, parseContentDisposition, resolveVideoTitle, sanitizeFilename } from '../shared/naming.js';
 import { detectProvider, providerPageKey, resolveProviderPage } from './providers.js';
 
 const tabs = new Map();
@@ -36,11 +36,12 @@ function sanitizeState(raw) {
 
 function providerPlanKey(tabId, url) { return `${tabId}:${url}`; }
 
-async function resolveProviderForTab(tabId, pageUrl, { force = false } = {}) {
+async function resolveProviderForTab(tabId, pageUrl, { force = false, allowRemote = false } = {}) {
   const normalized = normalizeHttpUrl(pageUrl);
   if (!normalized) return null;
-  const key = providerPageKey(normalized) || normalizePageKey(normalized);
   const provider = detectProvider(normalized);
+  const remoteKey = allowRemote && provider === 'youtube' ? ':meetube' : '';
+  const key = (providerPageKey(normalized) || normalizePageKey(normalized)) + remoteKey;
   if (!provider) { if (providerCache.get(tabId)?.key === key) providerCache.delete(tabId); return null; }
   const cached = providerCache.get(tabId);
   if (!force && cached?.key === key) {
@@ -49,7 +50,7 @@ async function resolveProviderForTab(tabId, pageUrl, { force = false } = {}) {
     if (cached.result && now() - cached.at < ttl) return cached.result;
   }
   const promise = (async () => {
-    const result = await resolveProviderPage(normalized);
+    const result = await resolveProviderPage(normalized, { allowRemote: remoteKey !== '' });
     const entry = { key, at: now(), promise: null, result };
     if (providerCache.get(tabId)?.key === key) providerCache.set(tabId, entry);
     if (result?.ok && (result.plan || result.mediaUrl) && result.candidate?.url) {
@@ -88,7 +89,7 @@ export function getProviderNotice(tabId, pageUrl) {
   const normalized = normalizeHttpUrl(pageUrl);
   if (!normalized) return '';
   const cached = providerCache.get(tabId);
-  if (!cached || cached.key !== (providerPageKey(normalized) || normalizePageKey(normalized))) return '';
+  if (!cached || cached.key.replace(/:meetube$/, '') !== (providerPageKey(normalized) || normalizePageKey(normalized))) return '';
   if (cached.result && !cached.result.ok && !cached.result.notApplicable) return String(cached.result.message || '').slice(0, 260);
   return '';
 }
@@ -338,7 +339,7 @@ export async function getInspectResult(tabId, url) {
   return state.inspect[normalized] || null;
 }
 
-export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider = false, resolveProvider = false } = {}) {
+export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider = false, resolveProvider = false, allowRemote = false } = {}) {
   if (tabInfo.url) await syncTabUrl(tabId, tabInfo.url);
   const state = await loadTab(tabId);
   const dismissed = new Set(state.dismissed);
@@ -364,7 +365,7 @@ export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider =
   // session. Only explicit user actions (opening the popup, hovering the
   // overlay, clicking save) ask for that resolution; passive toolbar/content
   // refreshes must not generate provider traffic.
-  const site = resolveProvider ? await resolveProviderForTab(tabId, providerPageUrl, { force: forceProvider }) : null;
+  const site = resolveProvider ? await resolveProviderForTab(tabId, providerPageUrl, { force: forceProvider, allowRemote }) : null;
   let opaqueIndex = 0;
   const map = new Map();
   for (const [frameKey, frame] of frames) {
@@ -374,16 +375,20 @@ export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider =
       const kind = network && (network.kind === MEDIA_KIND.HLS || network.kind === MEDIA_KIND.DASH) ? network.kind : (item.kind || network?.kind || MEDIA_KIND.DIRECT);
       const existing = map.get(item.url);
       if (existing && !item.isCurrent) continue;
+      const pageUrl = normalizeHttpUrl(frame.pageUrl) || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '';
       map.set(item.url, {
         url: item.url, kind, source: network ? 'dom+network' : 'dom',
         mimeType: item.mimeType || network?.mimeType || '', size: network?.size || null, fileName: network?.fileName || '',
         width: item.width || null, height: item.height || null, duration: item.duration || null,
         poster: item.poster || pageMeta.poster || null,
-        title: item.title || pageMeta.title || topTitle || '网页视频',
+        title: resolveVideoTitle({
+          title: item.title || pageMeta.title || topTitle || '网页视频', pageUrl,
+          now: new Date(network?.firstSeen || frame.updatedAt || Date.now()),
+        }),
         isCurrent: item.isCurrent === true, frameId: Number(frameKey) || 0,
         firstSeen: network?.firstSeen || null, lastSeen: network?.lastSeen || null,
-        pageUrl: normalizeHttpUrl(frame.pageUrl) || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '',
-        inspect: state.inspect[item.url] || null,
+        pageUrl,
+        inspect: state.inspect[item.url]?.backend === 'meetube' ? null : (state.inspect[item.url] || null),
       });
     }
   }
@@ -398,15 +403,19 @@ export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider =
     if (isVisibleStream && opaqueContexts.length && opaqueIndex >= opaqueContexts.length) continue;
     const context = isVisibleStream && opaqueContexts[opaqueIndex] ? opaqueContexts[opaqueIndex++] : null;
     const fileTitle = network.fileName ? network.fileName.replace(/\.[a-z0-9]{2,5}$/i, '') : '';
+    const pageUrl = context?.pageUrl || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '';
     map.set(network.url, {
       url: network.url, kind: network.kind, source: 'network', mimeType: network.mimeType || '', size: network.size || null,
       fileName: network.fileName || '', width: context?.width || pageMeta.width || null, height: context?.height || pageMeta.height || null,
       duration: context?.duration || pageMeta.duration || null, poster: context?.poster || pageMeta.poster || null,
-      title: context?.title || fileTitle || pageMeta.title || topTitle || '网页视频', isCurrent: context?.playing === true,
+      title: resolveVideoTitle({
+        title: context?.title || fileTitle || pageMeta.title || topTitle || '网页视频', pageUrl,
+        now: new Date(network.firstSeen || Date.now()),
+      }), isCurrent: context?.playing === true,
       frameId: context?.frameId ?? (network.frameId || 0),
       contextId: context?.id || null,
       firstSeen: network.firstSeen || null, lastSeen: network.lastSeen || null,
-      pageUrl: context?.pageUrl || normalizeHttpUrl(tabInfo.url) || state.pageUrl || '', inspect: state.inspect[network.url] || null,
+      pageUrl, inspect: state.inspect[network.url]?.backend === 'meetube' ? null : (state.inspect[network.url] || null),
     });
   }
   if (site?.ok && site.candidate) {
@@ -414,13 +423,23 @@ export async function getMergedCandidates(tabId, tabInfo = {}, { forceProvider =
     if (providerUrl && !dismissed.has(providerUrl)) {
       const primaryOpaque = opaqueContexts.find((item) => item.playing) || opaqueContexts[0] || null;
       const existing = map.get(providerUrl) || {};
-      map.set(providerUrl, {
+      const merged = {
         ...existing, ...site.candidate, url: providerUrl, source: 'site', provider: site.candidate.provider || site.provider || null,
         contextId: primaryOpaque?.id || existing.contextId || null,
         pageUrl: normalizeHttpUrl(site.candidate.pageUrl) || providerPageUrl || providerUrl,
         isCurrent: existing.isCurrent === true || primaryOpaque?.playing === true,
-        inspect: state.inspect[providerUrl] || existing.inspect || null,
-      });
+        inspect: site.candidate.backend === 'meetube'
+          ? (state.inspect[providerUrl]?.backend === 'meetube' ? state.inspect[providerUrl] : null)
+          : ((state.inspect[providerUrl]?.backend === 'meetube' ? null : state.inspect[providerUrl]) || existing.inspect || null),
+      };
+      if (merged.backend === 'meetube') {
+        // The provider fetch can be bot-blocked before it reads player metadata;
+        // keep the richer title/poster/duration from the page's own DOM snapshot.
+        if ((!merged.title || merged.title === 'YouTube 视频') && existing.title) merged.title = existing.title;
+        if (!merged.poster) merged.poster = existing.poster || primaryOpaque?.poster || null;
+        if (!merged.duration) merged.duration = existing.duration || primaryOpaque?.duration || null;
+      }
+      map.set(providerUrl, merged);
     }
   }
   const candidates = [...map.values()].filter((candidate) => !(candidate.kind === MEDIA_KIND.HLS && childUrls.has(candidate.url)));

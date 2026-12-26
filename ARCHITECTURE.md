@@ -1,4 +1,4 @@
-# 架构说明（1.1.5 + Unreleased 站点适配）
+# 架构说明（1.1.5 + 站点适配与 YouTube 扩展）
 
 ## 1. 总览
 
@@ -31,7 +31,7 @@
                                                                                                │
 ┌─────────────── 扩展页面（受 CSP script-src 'self' 保护，无内联脚本/无远程代码） ───────────────┘
 │  popup（420×600）：此页视频 / 选择画质 / 下载记录 / 取消 / 重试 / 定位                    │
-│  options（整页）：目录、文件名模板预览、按钮开关、画质偏好、边界与权限说明、清理记录        │
+│  options（整页）：目录、文件名模板预览、按钮开关、画质偏好、权限说明、清理记录              │
 └──────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -42,14 +42,16 @@
 | [`extension/manifest.json`](extension/manifest.json) | MV3、权限、action popup、options、全站 content script（all_frames）、图标 |
 | [`extension/src/shared/media.js`](extension/src/shared/media.js) | 纯函数：URL 分类、扩展名选择、变体排序/默认选择、类别标签 |
 | [`extension/src/shared/naming.js`](extension/src/shared/naming.js) | 文件名/目录清洗、模板展开、Content-Disposition 解析、MIME 扩展名 |
-| [`extension/src/shared/settings.js`](extension/src/shared/settings.js) | 设置规范化（白名单字段、边界、默认值） |
+| [`extension/src/shared/settings.js`](extension/src/shared/settings.js) | 设置规范化（白名单字段、取值约束、默认值） |
+| [`extension/src/shared/meetube.js`](extension/src/shared/meetube.js) | MeTube 地址规范化、画质上限选项、`/add` 载荷与 `/history` 进度映射纯函数 |
 | [`extension/src/shared/mpd.js`](extension/src/shared/mpd.js) | MPD 解析：BaseURL 层级、SegmentTemplate（Number/Timeline）、SegmentList、SegmentBase、ISO 时长/帧率/字节范围、时间线 r=-1 |
 | [`extension/src/shared/format.js`](extension/src/shared/format.js) | 时长/字节/码率/预计大小/本地时间格式化 |
 | [`extension/src/shared/toolbar.js`](extension/src/shared/toolbar.js) | 纯函数：从任务列表汇总工具栏角标/tooltip；活动任务优先、单任务取整、多任务平均、封顶 99% |
 | [`extension/src/content/content.js`](extension/src/content/content.js) | 扫描 `<video>`；提取标题/封面/时长/分辨率/源；向 background 发送快照；注入悬浮按钮、流式清晰度下拉框与 toast；监听设置变化；不修改播放器 |
 | [`extension/src/background/tab-registry.js`](extension/src/background/tab-registry.js) | 每 tab 的临时检测状态（`storage.session` + 内存）；webRequest 只读监听；MIME/Content-Length/Content-Disposition 升级；HLS 主清单探测；DOM 帧合并；候选去重/排序/隐藏 |
-| [`extension/src/background/providers.js`](extension/src/background/providers.js) | 站点薄适配（自用）：Bilibili 公开 view/playurl DASH → 标准 DASH 单文件计划 + 仅扩展请求的会话级 Referer 规则（任务结束清理），仅拒绝实际试看/DRM；YouTube 页面 `playerResponse` → HLS/DASH 条件计划或诚实拒绝；不持久化短期签名 URL |
+| [`extension/src/background/providers.js`](extension/src/background/providers.js) | 站点适配：Bilibili view/playurl DASH → 标准 DASH 单文件计划 + 会话级 Referer 规则；YouTube `playerResponse` → 完整自适应 DASH 计划优先，HLS/渐进式回退；短期媒体地址不持久化 |
 | [`extension/src/background/engine-bridge.js`](extension/src/background/engine-bridge.js) | `chrome.offscreen` 创建/复用、ping 握手（30×100ms）、RPC 重试、空闲关闭守卫 |
+| [`extension/src/background/metube.js`](extension/src/background/metube.js) | 本机 MeTube HTTP 客户端：`/version`、`/history`、`/add`、`/delete`，带超时与错误归一化 |
 | [`extension/src/background/job-store.js`](extension/src/background/job-store.js) | 任务持久化（`vdh.jobs.v1`）、去噪/规范化、30 天 & 80 条保留、公开字段脱敏 |
 | [`extension/src/background/service-worker.js`](extension/src/background/service-worker.js) | 所有 UI/内容消息入口、下载编排、`chrome.downloads` 事件同步、取消/重试/清除、offscreen 完成事件、下载质量文件名修正、启动恢复 |
 | [`extension/src/offscreen/engine.js`](extension/src/offscreen/engine.js) | 顺序队列；HLS inspect/convert；DASH inspect/convert；Blob URL 生命周期；取消；错误归一化；进度节流 |
@@ -75,15 +77,16 @@
 
 **分类原则**：对网络直接文件，Direct 只来自完整文件请求，而不是任意 XHR 片段。`googlevideo.com` 在通用网络与 DOM 候选中都主动过滤，不制造 YouTube 可用的假象；YouTube 只有 `providers.js` 明确从页面 `playerResponse` 读到标准 HLS 或无签名直连地址时才产生站点候选。
 
-### 3.1.1 站点适配层（Bilibili / YouTube，自用）
+### 3.1.1 站点适配层（Bilibili / YouTube）
 
 - **触发**：`getMergedCandidates` 默认不解析站点；只有打开弹窗、悬停浮窗、点击保存等明确调用传 `resolveProvider:true` 时才识别当前页面的 Bilibili `/video/BV…`/`/video/av…` 或 YouTube watch/shorts/embed/live 页面并发起站点请求。缓存以稳定的 `providerPageKey`（Bilibili id+page / YouTube videoId）为 key，成功约 20s、失败约 5s；重新扫描可强制失效。被动工具栏刷新不触发站点请求。
-- **Bilibili**：service worker 带当前会话凭据请求公开 `x/web-interface/view`（标题、封面、分 P cid）与 `x/player/playurl?fnval=4048&fnver=0&fourk=1&qn=127`；仅使用返回的 `dash.video/audio`。同分辨率优先 H.264（codec id 7 / `avc1`），音频优先 AAC；构建单文件 Representation 计划，URL 列表优先官方 `bilivideo.com` 镜像、PCDN 靠后。解析时从计划 URL 提取 CDN 主机并写入 **session** DNR 规则：仅对扩展自身发往这些主机的 fetch 添加 `Referer: https://www.bilibili.com/`，不触碰页面流量。番剧/付费/登录限制不绕过，失败返回具体原因。
-- **YouTube（自用）**：明确操作触发后 service worker 请求规范 watch 页面（带当前会话凭据），用括号配平解析页面自带的 `var ytInitialPlayerResponse = {…}`：
-  - `playabilityStatus=OK` 且有 `hlsManifestUrl` → 一个 `kind=hls` 候选，直接复用现有 HLS 检视/转换；
-  - 有 `url` 且无 `signatureCipher/cipher` 的自适应视频+音频 → 单文件 DASH 计划（优先 AVC/AAC，同分辨率去重）；有 `hlsManifestUrl` 时复用 HLS 路径，候选/meta 只存规范页面 URL，清单地址作为短期 `mediaUrl` 仅内存使用并在每次执行/重试重新解析；
-  - 仅有 `formats` 渐进式无签名 MP4 → 同一 DASH 计划（内嵌音轨分支）；SABR-only、仅签名、机器人/登录/内容验证、页面无法解析 → 0 候选 / 0 任务，原因进入 notice；不破解签名或绕过验证。
-- **Bilibili 校验与规则**：`resolveBilibili` 仅有 `is_preview`/`is_drm` 或明显短于正片的试看片段时拒绝，不因付费/充电标记拦截当前会话已获完整正片；DNR Referer 规则只在 Bilibili 任务开始前安装，条件限定 `tabIds:[TAB_ID_NONE]` 与 `resourceTypes` 仅 `xmlhttprequest`，只影响扩展自身 fetch，全部 Bilibili 任务结束/取消/失败后移除。
+- **Bilibili**：service worker 带当前会话凭据请求 `x/web-interface/view`（标题、封面、分 P cid）与 `x/player/playurl?fnval=4048&fnver=0&fourk=1&qn=127`；使用返回的 `dash.video/audio`。同分辨率优先 H.264（codec id 7 / `avc1`），音频优先 AAC；构建单文件 Representation 计划，URL 列表优先官方 `bilivideo.com` 镜像、PCDN 靠后。解析时从计划 URL 提取 CDN 主机并写入 **session** DNR 规则：仅对扩展自身发往这些主机的 fetch 添加 `Referer: https://www.bilibili.com/`，不触碰页面流量。番剧/受限内容等接口未返回可用流时给出具体原因。
+- **YouTube**：明确操作触发后 service worker 请求规范 watch 页面（带当前会话凭据），用括号配平解析页面自带的 `var ytInitialPlayerResponse = {…}`：
+  - **可选 MeTube 后端**：设置启用后，YouTube 直接生成 `backend=meetube` 候选（即使页面只返回 SABR/机器人校验也可提交），扩展调用本机 Docker MeTube `/add`；后台每 0.7s 轮询 `/history` 同步进度，完成后写回 MeTube 返回文件名/大小，支持取消 `/delete`、重试与 SW 重启恢复；服务端未返回进度条时继续每 0.7s 查询。设置页提供连接测试，实测数据与部署见 [`docs/MEETUBE-INTEGRATION.md`](docs/MEETUBE-INTEGRATION.md)。
+  - 有 `url` 且无 `signatureCipher/cipher` 的完整自适应视频+音频 → 优先单文件 DASH 计划（优先 AVC/AAC，同分辨率去重，覆盖 1440p/2160p，直接按 Range 获取轨道）；即使同时有 `hlsManifestUrl` 也不被可能低清的 HLS 清单覆盖；
+  - 自适应仅部分格式可直连/不可直连且有 `hlsManifestUrl`，或仅有 `hlsManifestUrl` → `kind=hls` 候选回退现有 HLS 检视/转换（支持真实 YouTube 独立音轨组）；候选/meta 只存规范页面 URL，清单地址作为短期 `mediaUrl` 仅内存使用并在每次执行/重试重新解析；
+  - 没有 HLS 且仅有 `formats` 渐进式无签名 MP4 → 同一 DASH 计划（内嵌音轨分支）；SABR-only（含渐进格式同时带 `signatureCipher` 的响应）、仅签名、机器人/登录/内容验证、页面无法解析 → 0 候选 / 0 任务，原因进入 notice。多客户端 InnerTube、签名/n-sig、PO Token 与 SABR 是后续扩展方向。
+- **Bilibili 校验与规则**：`resolveBilibili` 仅有 `is_preview`/`is_drm` 或明显短于正片的试看片段时失败，带付费/充电标记但当前会话返回完整正片时正常保存；DNR Referer 规则只在 Bilibili 任务开始前安装，条件限定 `tabIds:[TAB_ID_NONE]` 与 `resourceTypes` 仅 `xmlhttprequest`，只影响扩展自身 fetch，全部 Bilibili 任务结束/取消/失败后移除。
 - **不透明视频映射**：站点候选与 DOM 快照中主 `<video>`（优先正在播放者）的稳定 `contextId` 关联，使 blob/MSE 视频上的悬浮按钮和 `content.quickDownload` 能精确定位站点候选。
 - **计划传递**：短期计划只保存在后台内存缓存（约 60s）和本次任务消息中；持久化任务只保存规范页面 URL 与 `source.provider`，重试/Service Worker 重启后重新解析拿新鲜地址。
 
@@ -206,6 +209,6 @@ download.start → 创建 job (queued/preparing) → engine.start（立即 accep
 - 全部媒体字节在内存，超大文件受标签内存限制；
 - Chrome 的下载文件名/目录由 `chrome.downloads.download` 遵循平台规则；已被自动化用真实 Chrome 验证默认路径 `Downloads/Video Download Helper/山野与落日 · 第一集.mp4`；
 - 某些站点对 media 请求返回 `Content-Type: application/octet-stream` 且无扩展名，这种直接文件不会被识别；有清单的 HLS/DASH 不受影响；
-- Bilibili 适配只覆盖公开普通投稿 `/video/…`，只有试看片段/DRM 标记被拒绝；playurl 只返回当前会话获准的画质，接口变更或账号/地区限制会体现为明确错误。YouTube 只在页面自身给出标准 HLS 或无签名直连 URL 时可条件保存（自用）；SABR-only、仅签名、机器人/登录/内容验证明确拒绝，不保证任意视频可用；
+- Bilibili 适配当前覆盖普通投稿 `/video/…`，试看片段/DRM 标记会失败；playurl 只返回当前会话可用的画质，接口变更或账号/地区限制会体现为明确错误。YouTube 当前在页面自身给出标准 HLS 或无签名直连 URL 时可保存（自适应优先）；仅 SABR、签名、机器人/登录/内容验证时会明确失败，完整支持由多客户端提取、签名/PO Token/SABR 或本机 Docker yt-dlp 后端扩展；
 - 多 Period DASH 识别后直接报错，不做不完整首段输出；直播清单同理，避免给用户「看似成功但只有前几秒」的文件；
 - 未对每个站点的登录态/Referer 组合做保证：这类限制会以网络错误/HTTP 错误显示。

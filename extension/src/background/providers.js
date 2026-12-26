@@ -40,7 +40,7 @@ async function fetchBilibiliJson(url, options) {
   if (Number(payload?.code) !== 0) {
     const code = Number(payload?.code);
     const detail = String(payload?.message || '').slice(0, 80);
-    if (code === -101) throw new ProviderError('SITE_LOGIN_REQUIRED', 'Bilibili 要求登录后才能读取这个视频；扩展不会绕过登录限制。');
+    if (code === -101) throw new ProviderError('SITE_LOGIN_REQUIRED', 'Bilibili 要求登录后才能读取这个视频；当前会话未返回可保存的播放信息。');
     if (code === -352) throw new ProviderError('SITE_BOT_CHECK', 'Bilibili 暂时要求浏览器验证（风控），请先在原页面正常播放后再试。');
     if (code === -404 || code === 62002 || code === 62004 || code === 62012) throw new ProviderError('SITE_NOT_AVAILABLE', 'Bilibili 无法读取这个视频（可能已删除、不可见或受地区限制）。');
     throw new ProviderError('SITE_API_ERROR', `Bilibili 接口返回错误${detail ? `：${detail}` : `（代码 ${code}）`}。`);
@@ -414,6 +414,13 @@ export function buildYoutubePlan(playerResponse) {
 
   const directVideos = adaptive.filter((field) => usable(field) && parseMimeType(field.mimeType).base.startsWith('video/'));
   const directAudios = adaptive.filter((field) => usable(field) && parseMimeType(field.mimeType).base.startsWith('audio/'));
+  const adaptiveVideos = adaptive.filter((field) => parseMimeType(field?.mimeType).base.startsWith('video/'));
+  const adaptiveAudios = adaptive.filter((field) => parseMimeType(field?.mimeType).base.startsWith('audio/'));
+  // A mixed response can expose only some adaptive formats directly. Keep the
+  // complete flag so the resolver can fall back to HLS when it may contain the
+  // missing high-resolution tracks, instead of silently reporting a subset.
+  const adaptiveComplete = adaptiveVideos.length > 0 && directVideos.length === adaptiveVideos.length
+    && directAudios.length === adaptiveAudios.length;
 
   const makeVideoGroups = (list) => {
     const groups = new Map();
@@ -451,6 +458,7 @@ export function buildYoutubePlan(playerResponse) {
   let video = makeVideoGroups(directVideos);
   let audio = [];
   let duration = detailsDuration;
+  let mode = '';
   if (video.length && directAudios.length) {
     const usableAudios = directAudios.map((field) => ({ field, url: normalizeHttpUrl(field.url), ...parseMimeType(field.mimeType), bandwidth: Number(field.bitrate || field.averageBitrate) || 0, rank: youtubeAudioRank(field) }))
       .filter((item) => item.url);
@@ -462,36 +470,63 @@ export function buildYoutubePlan(playerResponse) {
       bandwidth: best.bandwidth, codecs: best.codecs, mimeType: best.base || 'audio/mp4',
     }];
     duration = Math.max(...video.map((rep) => rep.durationSeconds || 0), duration || 0, durationOf(best.field) || 0) || null;
+    mode = 'adaptive';
   } else {
     const directProgressive = progressive.filter((field) => usable(field) && parseMimeType(field.mimeType).base.startsWith('video/'));
     video = makeVideoGroups(directProgressive);
     if (video.length) {
       duration = Math.max(...video.map((rep) => rep.durationSeconds || 0), duration || 0) || null;
+      mode = 'progressive';
     }
   }
   if (video.length) {
-    return { provider: 'youtube', duration, video, audio };
+    return { provider: 'youtube', duration, video, audio, mode, complete: mode === 'adaptive' ? adaptiveComplete : true };
   }
 
+  // SABR is the truthful reason for the common modern web response: adaptive
+  // entries exist but carry neither a direct URL nor a signatureCipher, while
+  // a low-resolution progressive format may still advertise a cipher. Report
+  // SABR first instead of mislabelling the whole response as signature-only.
+  const hasServerAbr = Boolean(streaming.serverAbrStreamingUrl)
+    || adaptive.some((field) => field && !usable(field) && !field.signatureCipher && !field.cipher);
+  if (hasServerAbr) {
+    throw new ProviderError('SITE_SABR_ONLY', 'YouTube 当前会话只提供 SABR 分片流，没有可直接保存的标准 HLS/自适应地址；当前版本尚未实现 SABR 客户端，未创建下载任务。');
+  }
   const hasCipherOnly = all.some((field) => field && (field.signatureCipher || field.cipher) && !usable(field));
   if (hasCipherOnly) {
-    throw new ProviderError('SITE_SIGNATURE_REQUIRED', 'YouTube 当前只提供需要专有签名解密的媒体地址；扩展不破解签名，因此无法保存这个视频。');
+    throw new ProviderError('SITE_SIGNATURE_REQUIRED', 'YouTube 当前只提供需要签名解密的媒体地址；当前版本尚未实现签名求解，无法保存这个视频。');
   }
-  if (streaming.serverAbrStreamingUrl || adaptive.length) {
-    throw new ProviderError('SITE_SABR_ONLY', 'YouTube 当前会话只提供 SABR 分片流，没有可直接保存的标准 HLS/自适应地址。扩展不会绕过机器人校验或破解专有协议，因此未创建下载任务。');
+  if (adaptive.length) {
+    throw new ProviderError('SITE_SABR_ONLY', 'YouTube 当前会话只提供 SABR 分片流，没有可直接保存的标准 HLS/自适应地址；当前版本尚未实现 SABR 客户端，未创建下载任务。');
   }
   throw new ProviderError('SITE_NO_STREAM', 'YouTube 页面没有提供可保存的媒体流。');
 }
 
-async function resolveYouTube(pageUrl, { signal } = {}) {
+async function resolveYouTube(pageUrl, { signal, allowRemote = false } = {}) {
   const parsed = parseYouTubeVideoId(pageUrl);
   if (!parsed) throw new ProviderError('SITE_UNSUPPORTED_URL', '无法识别这个 YouTube 视频地址。');
   const { response, text: html } = await fetchText(parsed.canonical, { signal });
   if (!response.ok) throw new ProviderError('SITE_HTTP', `YouTube 页面返回 HTTP ${response.status}，请稍后重试。`);
   const player = extractPlayerResponse(html);
+  if (allowRemote) {
+    // MeTube runs yt-dlp + ffmpeg in the local Docker container, so it can
+    // handle SABR/signature-only/cookie-required pages without this extension
+    // resolving any media URLs itself. Metadata may be absent on bot-check
+    // HTML; the DOM snapshot supplies title/poster/duration in that case.
+    const details = player?.videoDetails || {};
+    const thumbnails = Array.isArray(details.thumbnail?.thumbnails) ? details.thumbnail.thumbnails : [];
+    const candidate = {
+      url: parsed.canonical, kind: MEDIA_KIND.DASH, source: 'site', provider: 'youtube', backend: 'meetube',
+      title: cleanTitle(details.title, 'YouTube 视频'),
+      poster: normalizePoster(thumbnails.length ? thumbnails[thumbnails.length - 1]?.url : ''),
+      duration: Number(details.lengthSeconds) > 0 ? Number(details.lengthSeconds) : null,
+      width: null, height: null, mimeType: '', size: null, fileName: '', isCurrent: false, pageUrl: parsed.canonical,
+    };
+    return { ok: true, provider: 'youtube', candidate, plan: null, mediaUrl: parsed.canonical, backend: 'meetube' };
+  }
   if (!player) {
     if (/confirm you.re not a bot|not a robot|unusual traffic|captcha/i.test(html)) {
-      throw new ProviderError('SITE_BOT_CHECK', 'YouTube 要求当前浏览器先完成“确认不是机器人”验证；扩展不会绕过该限制。请先在原页面正常播放后再试。');
+      throw new ProviderError('SITE_BOT_CHECK', 'YouTube 当前要求完成“确认不是机器人”验证；请先在原页面正常播放或完成验证后重试。');
     }
     throw new ProviderError('SITE_PLAYER_UNREADABLE', '无法从 YouTube 页面读取播放信息（可能需要验证、登录，或页面结构已变化）。');
   }
@@ -500,10 +535,10 @@ async function resolveYouTube(pageUrl, { signal } = {}) {
   if (status !== 'OK') {
     const reason = String(playability.reason || '').slice(0, 140);
     if (status === 'LOGIN_REQUIRED' && /bot|sign in to confirm/i.test(reason)) {
-      throw new ProviderError('SITE_BOT_CHECK', 'YouTube 要求当前浏览器先完成“确认不是机器人”验证；扩展不会绕过该限制。请先在原页面正常播放后再试。');
+      throw new ProviderError('SITE_BOT_CHECK', 'YouTube 当前要求完成“确认不是机器人”验证；请先在原页面正常播放或完成验证后重试。');
     }
-    if (status === 'LOGIN_REQUIRED') throw new ProviderError('SITE_LOGIN_REQUIRED', '这个 YouTube 视频要求登录后观看；扩展不会绕过访问控制。');
-    if (status === 'CONTENT_CHECK_REQUIRED') throw new ProviderError('SITE_RESTRICTED', '这个 YouTube 视频要求年龄或内容确认；扩展不会绕过该限制。');
+    if (status === 'LOGIN_REQUIRED') throw new ProviderError('SITE_LOGIN_REQUIRED', '这个 YouTube 视频要求登录后观看；当前会话未获得可播放信息。');
+    if (status === 'CONTENT_CHECK_REQUIRED') throw new ProviderError('SITE_RESTRICTED', '这个 YouTube 视频要求年龄或内容确认；当前会话未获得可播放信息。');
     throw new ProviderError('SITE_NOT_PLAYABLE', `YouTube 无法播放这个视频${reason ? `：${reason}` : ''}。`);
   }
   const details = player.videoDetails || {};
@@ -514,6 +549,23 @@ async function resolveYouTube(pageUrl, { signal } = {}) {
 
   const streaming = player.streamingData || {};
   const hlsUrl = normalizeHttpUrl(streaming.hlsManifestUrl);
+  // The adaptive formats list is the complete quality inventory (including
+  // 1440p/2160p when available). Prefer it over the HLS manifest: HLS can be
+  // capped at a lower muxed quality and needs a separate manifest/transcode
+  // path that is more fragile than direct ranged MP4/WebM tracks. Keep HLS as
+  // the fallback when adaptive/progressive tracks are cipher-only or absent.
+  let plan = null; let planError = null;
+  try { plan = buildYoutubePlan(player); } catch (error) { planError = error; }
+  if (plan && ((plan.mode === 'adaptive' && plan.complete !== false) || !hlsUrl)) {
+    const topVideo = [...plan.video].sort((a, b) => b.height - a.height)[0];
+    const candidate = {
+      url: parsed.canonical, kind: MEDIA_KIND.DASH, source: 'site', provider: 'youtube',
+      title, poster, duration: plan.duration || duration,
+      width: topVideo?.width || null, height: topVideo?.height || null,
+      mimeType: '', size: null, fileName: '', isCurrent: false, pageUrl: parsed.canonical,
+    };
+    return { ok: true, provider: 'youtube', candidate, plan, mediaUrl: parsed.canonical };
+  }
   if (hlsUrl) {
     const candidate = {
       // The canonical page is the durable identity. hlsManifestUrl is a
@@ -525,15 +577,7 @@ async function resolveYouTube(pageUrl, { signal } = {}) {
     };
     return { ok: true, provider: 'youtube', candidate, plan: null, mediaUrl: hlsUrl };
   }
-  const plan = buildYoutubePlan(player);
-  const topVideo = [...plan.video].sort((a, b) => b.height - a.height)[0];
-  const candidate = {
-    url: parsed.canonical, kind: MEDIA_KIND.DASH, source: 'site', provider: 'youtube',
-    title, poster, duration: plan.duration || duration,
-    width: topVideo?.width || null, height: topVideo?.height || null,
-    mimeType: '', size: null, fileName: '', isCurrent: false, pageUrl: parsed.canonical,
-  };
-  return { ok: true, provider: 'youtube', candidate, plan, mediaUrl: parsed.canonical };
+  throw planError || new ProviderError('SITE_NO_STREAM', 'YouTube 页面没有提供可保存的媒体流。');
 }
 
 export async function resolveProviderPage(pageUrl, options = {}) {

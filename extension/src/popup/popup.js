@@ -160,7 +160,7 @@ function renderEmpty() {
     showSteps = false;
     title = '当前视频暂时无法保存';
     desc = state.notice;
-    note = state.opaqueCount > 0 ? `检测到 ${state.opaqueCount} 个 blob: 视频。扩展不会伪造候选，也不会绕过站点限制。` : '扩展不会伪造候选，也不会绕过站点限制。';
+    note = state.opaqueCount > 0 ? `检测到 ${state.opaqueCount} 个 blob: 视频；当前未找到可用的媒体清单。` : '当前未找到可用的媒体清单。';
   }
   else if (state.opaqueCount > 0) {
     showSteps = false;
@@ -184,7 +184,8 @@ function chipsFor(candidate) {
     const variants = Array.isArray(candidate.inspect.variants) ? candidate.inspect.variants : [];
     const preferred = pickDefaultVariant(variants, state.settings.preferredQuality);
     if (preferred) {
-      chips.push({ text: `${state.settings.preferredQuality === 'smallest' ? '最小' : '最佳'} ${preferred.height ? `${preferred.height}p` : '画质'}`, accent: true });
+      const qualityLabel = preferred.height ? `${preferred.height}p` : String(preferred.label || '画质').replace(/^MeTube\s*/, '');
+      chips.push({ text: `${state.settings.preferredQuality === 'smallest' ? '最小' : '最佳'} ${qualityLabel}`, accent: true });
       const size = estimateBytes(preferred, candidate.inspect.duration || candidate.duration); if (size) chips.push(`≈ ${formatBytes(size)}`);
     }
     if (variants.length > 1) chips.push(`${variants.length} 个画质`);
@@ -192,7 +193,8 @@ function chipsFor(candidate) {
     if (!chips.length) chips.push('没有可用画质');
   } else {
     const providerLabel = candidate.provider === 'bilibili' ? 'Bilibili' : candidate.provider === 'youtube' ? 'YouTube' : '';
-    chips.push(candidate.kind === MEDIA_KIND.HLS ? (providerLabel ? `${providerLabel} · HLS` : 'HLS 流') : (providerLabel ? `${providerLabel} · DASH` : 'DASH 流'));
+    if (candidate.backend === 'meetube') chips.push('MeTube · yt-dlp');
+    else chips.push(candidate.kind === MEDIA_KIND.HLS ? (providerLabel ? `${providerLabel} · HLS` : 'HLS 流') : (providerLabel ? `${providerLabel} · DASH` : 'DASH 流'));
     if (candidate.width && candidate.height) chips.push(`${Math.round(candidate.width)}×${Math.round(candidate.height)}`);
     if (candidate.duration) chips.push(formatDuration(candidate.duration));
     if (chips.length === 1) chips.push('点击选择画质');
@@ -424,7 +426,7 @@ function createJobCard(job) {
   const iconBox = make('div', `job-icon ${job.status}`); iconBox.append(icon(iconName, 17));
   const copy = make('div', 'job-copy'); const title = make('h3', 'job-title', job.title || '未命名视频'); title.title = job.title || ''; copy.append(title);
   const meta = make('div', 'job-meta');
-  const kindName = job.kind === MEDIA_KIND.HLS ? 'HLS' : job.kind === MEDIA_KIND.DASH ? 'DASH' : '直链';
+  const kindName = job.source?.backend === 'meetube' ? 'MeTube' : job.kind === MEDIA_KIND.HLS ? 'HLS' : job.kind === MEDIA_KIND.DASH ? 'DASH' : '直链';
   const variantShort = job.source?.variantLabel ? String(job.source.variantLabel).split(' · ')[0] : '';
   [kindName, variantShort, formatJobTime(job.createdAt)].filter(Boolean).forEach((text) => meta.append(make('span', '', text)));
   copy.append(meta); main.append(iconBox, copy); card.append(main);
@@ -444,7 +446,12 @@ function createJobCard(job) {
     metaRow.append(make('span', '', rightText || '请稍候')); progress.append(metaRow); card.append(progress);
   } else if (job.status === 'completed') {
     const done = make('div', 'job-carried status-completed'); done.append(icon('check', 14));
-    const size = Number(job.bytesReceived) || 0; done.append(make('span', '', `已保存到 Chrome 下载目录${size ? ` · ${formatBytes(size)}` : ''}`)); card.append(done);
+    const size = Number(job.bytesReceived) || 0;
+    if (job.source?.backend === 'meetube') {
+      const savedFile = String(job.savedPath || job.filename || '').split(/[\\/]/).pop();
+      done.append(make('span', '', `已由本机 MeTube 保存${savedFile ? ` · ${savedFile}` : ''}${size ? ` · ${formatBytes(size)}` : ''}`));
+    } else done.append(make('span', '', `已保存到 Chrome 下载目录${size ? ` · ${formatBytes(size)}` : ''}`));
+    card.append(done);
   } else if (job.status === 'failed') {
     const error = make('div', 'job-carried status-failed'); error.append(make('strong', '', job.error?.message || '下载失败，请重试。'));
     if (job.error?.code) error.append(make('span', '', `错误代码：${job.error.code}`)); card.append(error);
