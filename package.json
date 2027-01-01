@@ -10,8 +10,8 @@
     "build": "node scripts/build.mjs"
   },
   "devDependencies": {
-    "mediabunny": "1.66.7",
-    "playwright-core": "1.66.0"
+    "mediabunny": "1.66.8",
+    "playwright-core": "1.66.1"
   },
   "engines": {
     "node": ">=22"
